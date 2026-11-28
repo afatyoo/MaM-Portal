@@ -6,6 +6,13 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- SMTP submission with STARTTLS (587) in the mail proxy, off unless `submission_port` is set.
+  The connection to the backend stays on its SMTPS port.
+
 ## [v1.2.2] — 2026-11-27
 
 ### Security

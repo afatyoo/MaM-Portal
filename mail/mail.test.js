@@ -1,12 +1,17 @@
 // @vitest-environment node
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import net from "net";
+import tls from "tls";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { execFileSync } from "child_process";
 import {
   LineReader, FailLimiter, ConnLimiter, decodePlain, makeContext, handleConnection, parseMailSection, cleanHostname,
 } from "./common.js";
 import { imapSession } from "./imap.js";
 import { pop3Session } from "./pop3.js";
-import { smtpSession } from "./smtp.js";
+import { smtpSession, submissionSession } from "./smtp.js";
 
 const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
 
@@ -104,6 +109,7 @@ function client(port) {
   const r = new LineReader(s, { maxLine: 65536 });
   return {
     s,
+    r,
     send: (l) => s.write(l + "\r\n"),
     line: () => r.readLine(),
     async until(re) { for (;;) { const l = await this.line(); if (re.test(l)) return l; } },
@@ -438,5 +444,97 @@ describe("SMTPS proxy", () => {
       new Promise((_, reject) => setTimeout(() => reject(new Error("connection not closed")), 5000)),
     ]);
     expect(c.s.destroyed || c.s.readableEnded || c.s.closed).toBe(true);
+  });
+});
+
+// ---- submission (587, STARTTLS) ------------------------------------------
+describe("SMTP submission with STARTTLS", () => {
+  let port, tmp, secureContext;
+  beforeAll(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mam-tls-"));
+    const key = path.join(tmp, "k.pem"), cert = path.join(tmp, "c.pem");
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+      "-subj", "/CN=mail.test", "-keyout", key, "-out", cert], { stdio: "ignore" });
+    secureContext = tls.createSecureContext({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) });
+  });
+  afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  beforeEach(async () => {
+    port = await setup(submissionSession, fakeSmtp);
+    ctx.secureContext = secureContext;
+  });
+
+  /** Plain connect, EHLO, STARTTLS, handshake. Returns a line client over TLS. */
+  async function startTls(c) {
+    await c.until(/^220/);
+    c.send("EHLO laptop");
+    await c.until(/^250 /);
+    c.send("STARTTLS");
+    await c.until(/^220/);
+    c.r.detach();
+    const s = tls.connect({ socket: c.s, rejectUnauthorized: false });
+    await new Promise((res, rej) => { s.once("secureConnect", res); s.once("error", rej); });
+    const r = new LineReader(s, { maxLine: 65536 });
+    return {
+      s,
+      send: (l) => s.write(l + "\r\n"),
+      line: () => r.readLine(),
+      async until(re) { for (;;) { const l = await r.readLine(); if (re.test(l)) return l; } },
+    };
+  }
+
+  it("offers only STARTTLS in clear text and refuses AUTH and MAIL there", async () => {
+    const c = client(port);
+    await c.until(/^220/);
+    c.send("EHLO laptop");
+    const caps = [];
+    for (;;) { const l = await c.line(); caps.push(l); if (/^250 /.test(l)) break; }
+    expect(caps.join("\n")).toMatch(/STARTTLS/);
+    expect(caps.join("\n")).not.toMatch(/AUTH/);
+    c.send("AUTH PLAIN " + b64("\0alice@a.com\0s3cret"));
+    expect(await c.line()).toMatch(/^530/);
+    c.send("MAIL FROM:<alice@a.com>");
+    expect(await c.line()).toMatch(/^530/);
+    expect(seen.A).toEqual([]);
+    c.close();
+  });
+
+  it("upgrades, requires a new EHLO, logs in and splices", async () => {
+    const c = client(port);
+    const t = await startTls(c);
+    t.send("AUTH PLAIN " + b64("\0alice@a.com\0s3cret"));
+    expect(await t.line()).toMatch(/^503/);
+    t.send("EHLO laptop");
+    expect(await t.until(/AUTH/)).toMatch(/PLAIN LOGIN/);
+    await t.until(/^250 /);
+    t.send("AUTH PLAIN " + b64("\0alice@a.com\0s3cret"));
+    expect(await t.line()).toMatch(/^235/);
+    t.send("MAIL FROM:<alice@a.com>");
+    expect(await t.line()).toMatch(/^250/);
+    expect(seen.A.some((l) => l.startsWith("XCLIENT ADDR=127.0.0.1"))).toBe(true);
+    c.close();
+  });
+
+  it("drops a client that pipelines data behind STARTTLS", async () => {
+    const c = client(port);
+    await c.until(/^220/);
+    c.send("EHLO laptop");
+    await c.until(/^250 /);
+    const closed = new Promise((r) => c.s.once("close", r));
+    c.s.write("STARTTLS\r\nEHLO injected\r\n");
+    await closed;
+    expect(seen.A).toEqual([]);
+  });
+
+  it("keeps the pre-login deadline after the upgrade", async () => {
+    ctx.preloginMaxMs = 400;
+    const c = client(port);
+    const t = await startTls(c);
+    await new Promise((r) => { t.s.once("close", r); t.s.on("error", r); t.s.resume(); });
+    c.close();
+  }, 3000);
+
+  it("is off unless submission_port is set", () => {
+    expect(parseMailSection({ MAIL: {} }).submissionPort).toBe(0);
+    expect(parseMailSection({ MAIL: { submission_port: "587" } }).submissionPort).toBe(587);
   });
 });

@@ -25,7 +25,7 @@ COPY public ./public
 RUN mkdir -p /app/data /app/certs && chown -R node:node /app/data /app/certs
 
 USER node
-EXPOSE 8080 993 995 465
+EXPOSE 8080 993 995 465 587
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
     CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8080)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
