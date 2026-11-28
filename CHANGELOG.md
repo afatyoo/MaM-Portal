@@ -6,6 +6,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- Branding page in the admin panel to customize the web login page: tab title, heading, subtitle, text logo, footer, button colours, default theme, and logo, favicon and background images. Stored in the data directory, so upgrades keep it. SVG is refused. See `docs/branding.md`.
+
 ## [v1.3.0] — 2026-11-28
 
 ### Added
