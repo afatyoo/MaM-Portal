@@ -6,6 +6,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- Failed TLS handshakes on the mail ports are logged with a timestamp and the client IP, and are rate limited (5 lines per address and 100 in total per minute, with one summary line of what was dropped), so they can no longer rotate login history out of the log (#29).
+
 ## [v1.3.0] — 2026-11-28
 
 ### Added

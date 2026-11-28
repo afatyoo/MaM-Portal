@@ -2,7 +2,7 @@
 import net from "net";
 import tls from "tls";
 import fs from "fs";
-import { handleConnection, makeContext, resolvePath } from "./common.js";
+import { handleConnection, makeContext, resolvePath, cleanIp } from "./common.js";
 import { imapSession } from "./imap.js";
 import { pop3Session } from "./pop3.js";
 import { smtpSession, submissionSession } from "./smtp.js";
@@ -24,7 +24,7 @@ export function startMailProxy(deps) {
   }
 
   const ctx = makeContext(deps);
-  setInterval(() => ctx.limiter.sweep(), 60_000).unref();
+  setInterval(() => { ctx.limiter.sweep(); ctx.flushTlsLog(); }, 60_000).unref();
   if (ctx.cache) process.once("exit", () => { try { ctx.cache.close(); } catch { /* ignore */ } });
 
   const tlsOpts = {
@@ -56,11 +56,13 @@ export function startMailProxy(deps) {
     if (m.maxConnTotal > 0) srv.maxConnections = m.maxConnTotal;
     // A client that rejects our certificate never sends a login, so without this the
     // failure leaves no trace anywhere.
-    srv.on("tlsClientError", (err) => {
+    srv.on("tlsClientError", (err, sock) => {
       st.tlsErrors = (st.tlsErrors || 0) + 1;
-      const msg = String(err?.message || err).slice(0, 160);
-      console.error(`[mail] ${name} :${port} tls client error: ${msg}`);
-      if (typeof ctx.log === "function") ctx.log({ scope: "mail", proto: name, result: "fail", reason: "tls_client_error", error: msg });
+      // Written (and printed) only while the budget allows, so a flood of bad handshakes
+      // cannot fill the journal or rotate the login history away.
+      if (ctx.logTlsError(name, cleanIp(sock?.remoteAddress), err)) {
+        console.error(`[mail] ${name} :${port} tls client error: ${String(err?.message || err).slice(0, 160)}`);
+      }
     });
     srv.on("error", (e) => { st.error = e.message; console.error(`[mail] ${name} :${port} error: ${e.message}`); });
     srv.listen(port, m.bindHost, () => {
