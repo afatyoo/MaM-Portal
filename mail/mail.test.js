@@ -7,7 +7,7 @@ import os from "os";
 import path from "path";
 import { execFileSync } from "child_process";
 import {
-  LineReader, FailLimiter, ConnLimiter, decodePlain, makeContext, handleConnection, parseMailSection, cleanHostname,
+  LineReader, FailLimiter, ConnLimiter, decodePlain, makeContext, handleConnection, parseMailSection, cleanHostname, HandshakeLog,
 } from "./common.js";
 import { imapSession } from "./imap.js";
 import { pop3Session } from "./pop3.js";
@@ -536,5 +536,63 @@ describe("SMTP submission with STARTTLS", () => {
   it("is off unless submission_port is set", () => {
     expect(parseMailSection({ MAIL: {} }).submissionPort).toBe(0);
     expect(parseMailSection({ MAIL: { submission_port: "587" } }).submissionPort).toBe(587);
+  });
+});
+
+// ---- TLS handshake failure log (#29) ---------------------------------------
+describe("HandshakeLog", () => {
+  const make = (opts = {}) => { const out = []; return { out, log: new HandshakeLog({ write: (e) => out.push(e), ...opts }) }; };
+
+  it("stamps every entry with a timestamp and the client ip", () => {
+    const { out, log } = make();
+    log.record("imaps", "198.51.100.7", "bad record mac", 1_000);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ scope: "mail", proto: "imaps", ip: "198.51.100.7", result: "fail", reason: "tls_client_error", error: "bad record mac" });
+    expect(Date.parse(out[0].timestamp)).toBe(1_000);
+  });
+
+  it("keeps one address from filling the log, then reports how many it dropped", () => {
+    const { out, log } = make({ perIp: 5, windowMs: 60_000 });
+    let written = 0;
+    for (let i = 0; i < 1000; i++) if (log.record("smtps", "203.0.113.1", "x", 1_000 + i)) written++;
+    expect(written).toBe(5);
+    expect(out).toHaveLength(5);
+    log.record("smtps", "203.0.113.1", "x", 62_000);
+    const summary = out.find((e) => e.reason === "tls_client_error_suppressed");
+    expect(summary).toMatchObject({ scope: "mail", count: 995 });
+    expect(summary.timestamp).toBeTruthy();
+  });
+
+  it("caps the total across many addresses", () => {
+    const { out, log } = make({ perIp: 5, global: 50, windowMs: 60_000 });
+    for (let i = 0; i < 500; i++) log.record("imaps", `198.51.100.${i % 250}`, "x", 1_000);
+    expect(out.length).toBe(50);
+    log.flush(61_000);
+    expect(out.at(-1)).toMatchObject({ reason: "tls_client_error_suppressed", count: 450 });
+  });
+
+  it("bounds its own memory when addresses keep changing", () => {
+    const { log } = make({ perIp: 5, global: 1_000_000, maxKeys: 100, windowMs: 60_000 });
+    for (let i = 0; i < 5000; i++) log.record("imaps", `10.0.${i >> 8}.${i & 255}`, "x", 1_000);
+    expect(log.size).toBeLessThanOrEqual(100);
+  });
+
+  it("starts fresh in the next window", () => {
+    const { out, log } = make({ perIp: 1, windowMs: 60_000 });
+    log.record("imaps", "203.0.113.2", "x", 1_000);
+    expect(log.record("imaps", "203.0.113.2", "x", 2_000)).toBe(false);
+    expect(log.record("imaps", "203.0.113.2", "x", 70_000)).toBe(true);
+    expect(out.filter((e) => e.reason === "tls_client_error")).toHaveLength(2);
+  });
+
+  it("the context exposes it, so listeners cannot log handshake failures any other way", () => {
+    const out = [];
+    const c = makeContext({
+      getConfig: () => ({ mail: parseMailSection({ MAIL: { route_cache_enabled: "false" } }), servers: [] }),
+      findCandidates: () => [], normalizeEmail: (u) => u, log: (e) => out.push(e), cacheFile: "",
+    });
+    expect(c.logTlsError("submission", "192.0.2.1", new Error("boom"))).toBe(true);
+    expect(out[0]).toMatchObject({ proto: "submission", ip: "192.0.2.1", error: "boom" });
+    expect(out[0].timestamp).toBeTruthy();
   });
 });
