@@ -17,6 +17,7 @@ import { startMailProxy, mailStatus } from "./mail/index.js";
 import { createLoginLimiter, ensureFirstAdmin } from "./lib/security.js";
 import { appendJsonl, tailJsonl } from "./lib/jsonl-log.js";
 import { csrfGuard, resolveSessionSecret } from "./lib/web-guard.js";
+import { BrandingStore, BrandingError, ASSET_KINDS, isKind, renderLoginPage, brandingPayload, DEFAULTS as BRANDING_DEFAULTS } from "./lib/branding.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -248,7 +249,10 @@ const app = express();
 app.disable("x-powered-by");
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cookieParser());
-app.use(express.json({ limit: "100kb" }));
+// Image uploads come as base64 in JSON and need a bigger limit than the rest of the API.
+// That route parses its own body, and only after the admin check.
+const smallJson = express.json({ limit: "100kb" });
+app.use((req, res, next) => (req.path.startsWith("/api/admin/branding/assets/") ? next() : smallJson(req, res, next)));
 app.use(express.urlencoded({ extended: true }));
 app.use("/api/admin", csrfGuard);
 
@@ -284,6 +288,34 @@ app.use(session({
   saveUninitialized: false,
   cookie: { httpOnly: true, sameSite: "lax", secure: cfg0.httpsEnabled ? true : "auto", maxAge: 8*60*60*1000 }
 }));
+
+const branding = new BrandingStore(DATA_DIR);
+
+// The login page is rendered with the white-label settings so the first paint already has them.
+app.get(["/", "/index.html"], (req, res, next) => {
+  try {
+    const html = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8");
+    res.set("Cache-Control", "no-cache");
+    res.type("html").send(renderLoginPage(html, branding));
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Uploaded images. The name comes from a fixed list, never from the request, and the
+// response cannot run script even if a file somehow were not an image.
+app.get("/branding/:kind", (req, res) => {
+  const a = isKind(req.params.kind) ? branding.asset(req.params.kind) : null;
+  if (!a) return res.status(404).end();
+  let data;
+  try { data = fs.readFileSync(a.file); } catch { return res.status(404).end(); }
+  res.set({
+    "Content-Type": a.mime,
+    "Cache-Control": "public, max-age=300",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+  });
+  res.end(data);
+});
 
 app.use("/", express.static(path.join(__dirname, "public"), { extensions: ["html"] }));
 
@@ -707,6 +739,51 @@ app.post("/api/admin/zimbra-servers/:key/test", requireAdmin, async (req,res)=>{
   }catch(e){
     res.status(500).json({ ok:false, error: e.message || "Test failed" });
   }
+});
+
+const brandingState = () => {
+  const p = brandingPayload(branding);
+  const assets = {};
+  for (const kind of Object.keys(ASSET_KINDS)) {
+    const a = branding.asset(kind);
+    assets[kind] = a ? { url: p[`${kind}Url`], size: a.size, type: a.ext } : null;
+  }
+  const { logoUrl, faviconUrl, backgroundUrl, ...settings } = p;
+  return { settings, assets, defaults: BRANDING_DEFAULTS, limits: Object.fromEntries(Object.entries(ASSET_KINDS).map(([k, v]) => [k, { max_kb: Math.floor(v.maxBytes / 1024), types: v.types }])) };
+};
+
+app.get("/api/admin/branding", requireAdmin, (req, res) => res.json(brandingState()));
+
+app.put("/api/admin/branding", requireAdmin, (req, res) => {
+  branding.set(req.body);
+  console.log(`[branding] settings updated by ${currentAdmin(req)}`);
+  res.json(brandingState());
+});
+
+app.post("/api/admin/branding/reset", requireAdmin, (req, res) => {
+  branding.reset();
+  console.log(`[branding] reset to defaults by ${currentAdmin(req)}`);
+  res.json(brandingState());
+});
+
+app.post("/api/admin/branding/assets/:kind", requireAdmin, express.json({ limit: "2mb" }), (req, res) => {
+  if (!isKind(req.params.kind)) return res.status(404).json({ error: "Jenis gambar tidak dikenal" });
+  const raw = String(req.body?.data || "").replace(/^data:[^,]*;base64,/, "");
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) return res.status(400).json({ error: "File tidak valid" });
+  try {
+    branding.putAsset(req.params.kind, Buffer.from(raw, "base64"));
+  } catch (e) {
+    if (e instanceof BrandingError) return res.status(400).json({ error: e.message });
+    throw e;
+  }
+  console.log(`[branding] ${req.params.kind} replaced by ${currentAdmin(req)}`);
+  res.json(brandingState());
+});
+
+app.delete("/api/admin/branding/assets/:kind", requireAdmin, (req, res) => {
+  if (!isKind(req.params.kind)) return res.status(404).json({ error: "Jenis gambar tidak dikenal" });
+  branding.removeAsset(req.params.kind);
+  res.json(brandingState());
 });
 
 app.get("/api/admin/stats", requireAdmin, (req,res)=>{

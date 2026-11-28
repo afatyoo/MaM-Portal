@@ -9,6 +9,7 @@ import Logs from '@/pages/Logs';
 import AdminUsers from '@/pages/AdminUsers';
 import Servers from '@/pages/Servers';
 import MailProxy from '@/pages/MailProxy';
+import Branding from '@/pages/Branding';
 
 const themeConfig = {
   token: {
@@ -45,6 +46,7 @@ const App = () => (
               <Route index element={<Dashboard />} />
               <Route path="servers" element={<Servers />} />
               <Route path="mail" element={<MailProxy />} />
+              <Route path="branding" element={<Branding />} />
               <Route path="logs" element={<Logs />} />
               <Route path="users" element={<AdminUsers />} />
             </Route>

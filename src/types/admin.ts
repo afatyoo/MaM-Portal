@@ -96,3 +96,23 @@ export interface MailStatus {
   limits: Record<string, number | boolean>;
   cache: MailCacheStats | null;
 }
+
+export type BrandingAssetKind = 'logo' | 'favicon' | 'background';
+
+export interface BrandingSettings {
+  title: string;
+  heading: string;
+  subtitle: string;
+  logoText: string;
+  footerText: string;
+  primaryFrom: string;
+  primaryTo: string;
+  defaultTheme: 'dark' | 'light';
+}
+
+export interface BrandingState {
+  settings: BrandingSettings;
+  assets: Record<BrandingAssetKind, { url: string; size: number; type: string } | null>;
+  defaults: BrandingSettings;
+  limits: Record<BrandingAssetKind, { max_kb: number; types: string[] }>;
+}

@@ -277,6 +277,39 @@
       z-index:-1;
     }
 
+    /* White-label images */
+    .logo.has-image{
+      width:auto;
+      height:auto;
+      border-radius:0;
+      background:none;
+      box-shadow:none;
+      overflow:visible;
+    }
+    .logo.has-image::after{ display:none; }
+    .logo.has-image img{
+      max-width:160px;
+      max-height:72px;
+      width:auto;
+      height:auto;
+      object-fit:contain;
+      display:block;
+    }
+    body.has-bg-image{
+      background:var(--bg-base) var(--bg-image) center / cover no-repeat fixed;
+    }
+    body.has-bg-image .bg-gradient,
+    body.has-bg-image .orb,
+    body.has-bg-image .grid-overlay{ opacity:.35; }
+    body.has-bg-image .container{ position:relative; z-index:1; }
+    body.has-bg-image::before{
+      content:'';
+      position:fixed;
+      inset:0;
+      background:var(--bg-overlay);
+      pointer-events:none;
+    }
+
     .title{
       font-size:28px;
       font-weight:800;
@@ -587,10 +620,10 @@
     <div class="card">
       <div class="header">
         <div class="logo-wrapper">
-          <div class="logo">MM</div>
+          <div class="logo" id="logo">MM</div>
         </div>
-        <h1 class="title">Welcome Back</h1>
-        <p class="subtitle">Enter your credentials to access the webmail portal</p>
+        <h1 class="title" id="pageHeading">Welcome Back</h1>
+        <p class="subtitle" id="pageSubtitle">Enter your credentials to access the webmail portal</p>
       </div>
 
       <form id="loginForm">
@@ -651,13 +684,50 @@
             <span id="statusDot" class="status-dot"></span>
             <span id="statusText">Checking...</span>
           </div>
-          <div style="font-size:11px;color:var(--text-muted);">v2.0</div>
+          <div id="footerText" style="font-size:11px;color:var(--text-muted);">v2.0</div>
         </div>
       </form>
     </div>
   </div>
 
+  <!--BRANDING-->
   <script>
+    // White-label settings, filled in by the server. Text goes in with textContent only.
+    const brand = (() => {
+      try { return JSON.parse(document.getElementById('branding').textContent); } catch { return null; }
+    })();
+    const HEX = /^#[0-9a-fA-F]{6}$/;
+    const LOCAL_URL = /^\/branding\/(logo|favicon|background)\?v=[a-z0-9]+$/;
+    if (brand) {
+      const set = (id, text) => { const el = document.getElementById(id); if (el && typeof text === 'string') el.textContent = text; };
+      set('pageHeading', brand.heading);
+      set('pageSubtitle', brand.subtitle);
+      set('footerText', brand.footerText);
+      const root = document.documentElement.style;
+      if (HEX.test(brand.primaryFrom)) root.setProperty('--primary-from', brand.primaryFrom);
+      if (HEX.test(brand.primaryTo)) root.setProperty('--primary-to', brand.primaryTo);
+      const logo = document.getElementById('logo');
+      if (LOCAL_URL.test(brand.logoUrl || '')) {
+        const img = document.createElement('img');
+        img.src = brand.logoUrl;
+        img.alt = brand.heading || '';
+        logo.textContent = '';
+        logo.classList.add('has-image');
+        logo.appendChild(img);
+      } else {
+        logo.textContent = brand.logoText;
+      }
+      if (LOCAL_URL.test(brand.faviconUrl || '')) {
+        let link = document.querySelector('link[rel~="icon"]');
+        if (!link) { link = document.createElement('link'); link.rel = 'icon'; document.head.appendChild(link); }
+        link.href = brand.faviconUrl;
+      }
+      if (LOCAL_URL.test(brand.backgroundUrl || '')) {
+        document.body.classList.add('has-bg-image');
+        document.body.style.setProperty('--bg-image', `url("${brand.backgroundUrl}")`);
+      }
+    }
+
     // Theme toggle
     const themeToggle = document.getElementById('themeToggle');
     const body = document.body;
@@ -674,7 +744,7 @@
     });
 
     // Load saved theme
-    const savedTheme = localStorage.getItem('theme') || 'dark';
+    const savedTheme = localStorage.getItem('theme') || (brand && brand.defaultTheme) || 'dark';
     body.setAttribute('data-theme', savedTheme);
     themeButtons.forEach(btn => {
       btn.classList.toggle('active', btn.dataset.theme === savedTheme);

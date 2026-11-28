@@ -37,6 +37,7 @@ image::MaM-Portal.png[]
 * Test SOAP authentication connectivity
 * Manage admin users
 * Mail proxy status and routing cache page
+* *Branding* page: logo, favicon, background, texts and colours of the login page (`docs/branding.md`)
 * Passwords stored as *bcrypt hashes*
 * Session-based admin login
 
