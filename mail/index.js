@@ -1,10 +1,11 @@
-// Starts the IMAPS / POP3S / SMTPS login-routing listeners configured in [MAIL].
+// Starts the IMAPS / POP3S / SMTPS / submission login-routing listeners configured in [MAIL].
+import net from "net";
 import tls from "tls";
 import fs from "fs";
 import { handleConnection, makeContext, resolvePath } from "./common.js";
 import { imapSession } from "./imap.js";
 import { pop3Session } from "./pop3.js";
-import { smtpSession } from "./smtp.js";
+import { smtpSession, submissionSession } from "./smtp.js";
 
 export const mailStatus = { enabled: false, listeners: [], startedAt: null };
 
@@ -35,16 +36,23 @@ export function startMailProxy(deps) {
     handshakeTimeout: Math.max(1, m.handshakeTimeoutSec) * 1000,
   };
 
+  // Submission starts in clear text and upgrades with the same certificate.
+  if (m.submissionPort) {
+    ctx.secureContext = tls.createSecureContext({ key: tlsOpts.key, cert: tlsOpts.cert, minVersion: tlsOpts.minVersion });
+  }
+
   const defs = [
     ["imaps", m.imapsPort, imapSession],
     ["pop3s", m.pop3sPort, pop3Session],
     ["smtps", m.smtpsPort, smtpSession],
+    ["submission", m.submissionPort, submissionSession],
   ];
   for (const [name, port, handler] of defs) {
     if (!port) continue;
     const st = { name, port, listening: false, error: "", tlsErrors: 0 };
     mailStatus.listeners.push(st);
-    const srv = tls.createServer(tlsOpts, (sock) => handleConnection(sock, handler, ctx));
+    const accept = (sock) => handleConnection(sock, handler, ctx);
+    const srv = name === "submission" ? net.createServer(accept) : tls.createServer(tlsOpts, accept);
     if (m.maxConnTotal > 0) srv.maxConnections = m.maxConnTotal;
     // A client that rejects our certificate never sends a login, so without this the
     // failure leaves no trace anywhere.

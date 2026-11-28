@@ -1,6 +1,8 @@
-// SMTPS (465) pre-login front end: EHLO + AUTH PLAIN/LOGIN, then backend AUTH (with XCLIENT
-// for the real client IP when the backend allows it) and splice.
+// SMTP pre-login front end for SMTPS (465) and submission with STARTTLS (587):
+// EHLO + AUTH PLAIN/LOGIN, then backend AUTH over implicit TLS (with XCLIENT for the
+// real client IP when the backend allows it) and splice.
 import net from "net";
+import tls from "tls";
 import { LineReader, decodeB64, decodePlain, routeLogin, splice, MAX_PRELOGIN_COMMANDS } from "./common.js";
 
 const MAX_LOGIN_FAILS = 3;
@@ -46,10 +48,70 @@ export async function smtpBackendLogin(sock, email, pass, ip, ctx) {
   return { ok: rep.code === 235, reader: br, reply: rep };
 }
 
-export async function smtpSession(client, ip, ctx) {
+/** Wrap an accepted plain socket in TLS and carry the pre-login limits over to it. */
+function upgradeToTls(raw, ctx) {
+  return new Promise((resolve, reject) => {
+    const sock = new tls.TLSSocket(raw, { isServer: true, secureContext: ctx.secureContext });
+    // From here the TLS socket owns the timeouts; the absolute deadline keeps running.
+    raw.setTimeout(0);
+    sock.preloginDeadline = raw.preloginDeadline;
+    const t = setTimeout(() => sock.destroy(new Error("TLS handshake timeout")), ctx.handshakeMs);
+    const fail = (e) => { clearTimeout(t); raw.destroy(); reject(e || new Error("closed during TLS handshake")); };
+    sock.on("error", fail);
+    sock.once("close", () => fail());
+    sock.once("secure", () => {
+      clearTimeout(t);
+      sock.setTimeout(ctx.preloginMs, () => sock.destroy());
+      resolve(sock);
+    });
+  });
+}
+
+/** Submission (587): clear text only until STARTTLS, then the same session as 465. */
+export async function submissionSession(raw, ip, ctx) {
+  const r = new LineReader(raw, { maxLine: ctx.maxLine });
+  const w = (s) => raw.write(s + "\r\n");
+  w(`220 ${ctx.hostname} ESMTP ready`);
+  let greeted = false;
+  let bad = 0;
+  for (let cmds = 1; cmds <= MAX_PRELOGIN_COMMANDS; cmds++) {
+    const line = await r.readLine();
+    const cmd = line.split(" ")[0].toUpperCase();
+    if (cmd === "EHLO" || cmd === "HELO") {
+      greeted = true;
+      // No AUTH here: a password must never be invited over clear text.
+      if (cmd === "EHLO") { w(`250-${ctx.hostname}`); w("250 STARTTLS"); } else w(`250 ${ctx.hostname}`);
+    } else if (cmd === "NOOP" || cmd === "RSET") {
+      w("250 2.0.0 OK");
+    } else if (cmd === "QUIT") {
+      w("221 2.0.0 Bye");
+      return raw.end();
+    } else if (cmd === "STARTTLS" && greeted && line.trim().length === cmd.length) {
+      // Anything already queued behind STARTTLS was sent in clear text and could have
+      // been injected: never carry it into the encrypted session.
+      if (r.detach().length) return raw.destroy();
+      w("220 2.0.0 Ready to start TLS");
+      let secure;
+      try {
+        secure = await upgradeToTls(raw, ctx);
+      } catch (e) {
+        ctx.log({ scope: "mail", proto: "submission", ip, result: "fail", reason: "tls_client_error", error: String(e?.message || e).slice(0, 160) });
+        return;
+      }
+      // Nothing learned in clear text survives: the client has to EHLO again.
+      return smtpSession(secure, ip, ctx, { greet: false }).catch(() => secure.destroy());
+    } else {
+      w("530 5.7.0 Must issue a STARTTLS command first");
+      if (++bad > MAX_BAD) return raw.end();
+    }
+  }
+  return raw.end();
+}
+
+export async function smtpSession(client, ip, ctx, { greet = true } = {}) {
   const r = new LineReader(client, { maxLine: ctx.maxLine });
   const w = (s) => client.write(s + "\r\n");
-  w(`220 ${ctx.hostname} ESMTP ready`);
+  if (greet) w(`220 ${ctx.hostname} ESMTP ready`);
   let greeted = false;
   let bad = 0;
   let fails = 0;

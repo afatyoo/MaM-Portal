@@ -23,6 +23,7 @@ image::MaM-Portal.png[]
 
 === Mail Proxy (optional, `[MAIL]` in `config.ini`)
 * One hostname for IMAPS 993, POP3S 995, and SMTPS 465 across every backend
+* Optional SMTP submission with STARTTLS on 587 (`submission_port = 587`)
 * Routes by login: the domain map in each `MaMKey_*` decides the backend
 * Remembers which server accepted an address (routing cache), so a domain that lives on two servers stops retrying the wrong one
 * Real client IP forwarded to the backend (`ID`, `XOIP`, `XCLIENT`)

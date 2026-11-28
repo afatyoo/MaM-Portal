@@ -1,4 +1,4 @@
-# Mail Proxy (IMAPS / POP3S / SMTPS) — Spec & Rencana Kerja
+# Mail Proxy (IMAPS / POP3S / SMTPS / Submission) — Spec & Rencana Kerja
 
 Status: **v1 terimplementasi** (`mail/`), sudah diuji di lab (lihat "Hasil uji lab").
 
@@ -8,7 +8,7 @@ Satu hostname (mis. `mail.provider.com`) untuk IMAPS 993, POP3S 995 dan SMTPS 46
 MaM membaca login user, menentukan server Carbonio tempat akun berada (peta domain
 `MaMKey_*` yang sama dengan login webmail), lalu meneruskan sesi ke server itu.
 
-Di luar scope v1: STARTTLS (143/110/587), cache user→server, probe admin SOAP, TPROXY.
+Di luar scope v1: STARTTLS (143/110/587), cache user→server, probe admin SOAP, TPROXY. Cache dan\nSTARTTLS 587 sudah ditambahkan sesudahnya (lihat di bawah); 143/110 belum.
 
 ## Arsitektur
 
@@ -30,6 +30,7 @@ enabled = true
 imaps_port = 993
 pop3s_port = 995
 smtps_port = 465
+submission_port = 0            ; STARTTLS; isi 587 untuk mengaktifkan
 tls_cert_file = certs/mail.crt
 tls_key_file = certs/mail.key
 hostname = mail.provider.com
@@ -106,6 +107,20 @@ salah). Login sukses ke server lain langsung memperbarui cache.
 1. `220 mail.provider.com ESMTP`. Pra-login: `EHLO`/`HELO`, `AUTH PLAIN`, `AUTH LOGIN`, `RSET`, `NOOP`, `QUIT`. `MAIL` sebelum AUTH → `530`.
 2. Ke backend: TLS ke 465, `EHLO`, `XCLIENT ADDR=<ip>` (jika diiklankan backend; lalu EHLO ulang), `AUTH PLAIN`.
 3. Sukses → `235`, pipe. Gagal → `535 5.7.8`.
+
+### Submission 587 (STARTTLS)
+
+Mati secara default; aktifkan dengan `submission_port = 587`.
+
+1. Koneksi polos → `220`. Yang dilayani: `EHLO`/`HELO` (hanya mengiklankan `STARTTLS`), `NOOP`, `RSET`,
+   `QUIT`. `AUTH`, `MAIL` dan lainnya → `530`.
+2. `STARTTLS` → `220`, lalu TLS dengan sertifikat yang sama. Kalau ada data yang ikut terkirim di
+   belakang `STARTTLS`, koneksi diputus (mencegah command injection).
+3. Client wajib `EHLO` ulang; selanjutnya sama dengan SMTPS 465, termasuk limiter, timeout dan log.
+4. Ke backend tetap TLS ke `smtps_port` (465), jadi backend tidak perlu diubah. Konsekuensinya,
+   restriksi Postfix yang berlaku adalah milik 465, bukan 587.
+
+Buka port 587 di firewall MaM kalau diaktifkan.
 
 ## Keamanan
 
@@ -275,5 +290,5 @@ ke Zimbra tetap belum bisa diuji. mailboxd-nya sendiri hanya hidup 60 menit sebe
 
 - Probe `GetAccountInfo` via admin SOAP untuk domain yang ada di dua server (menggantikan
 tebakan urutan saat cache masih kosong).
-- STARTTLS 143/110/587.
+- STARTTLS 143/110.
 - SNI per domain (gabungan dengan pendekatan Switchboard) jika perlu banyak nama.

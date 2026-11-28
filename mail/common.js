@@ -1,4 +1,4 @@
-// Shared building blocks for the IMAPS / POP3S / SMTPS login-routing proxy.
+// Shared building blocks for the IMAPS / POP3S / SMTPS / submission login-routing proxy.
 // Credentials are only held in memory for the duration of a login and are never logged.
 import tls from "tls";
 import net from "net";
@@ -130,6 +130,8 @@ export function parseMailSection(cfg) {
     imapsPort: toNum(m.imaps_port, 993),
     pop3sPort: toNum(m.pop3s_port, 995),
     smtpsPort: toNum(m.smtps_port, 465),
+    // STARTTLS submission; off unless set, so an upgrade never opens a new port by itself.
+    submissionPort: toNum(m.submission_port, 0),
     tlsCertFile: String(m.tls_cert_file || "certs/mail.crt").trim(),
     tlsKeyFile: String(m.tls_key_file || "certs/mail.key").trim(),
     sendOriginatingIp: toBool(m.send_originating_ip, true),
@@ -218,6 +220,7 @@ export function makeContext(deps) {
     idleMs: m.idleTimeoutSec * 1000,
     backendMs: m.backendTimeoutSec * 1000,
     maxLine: 8192,
+    handshakeMs: Math.max(1, m.handshakeTimeoutSec) * 1000,
     conns: new ConnLimiter(m.maxConnPerIp, m.maxConnTotal),
     preloginMaxMs: m.preloginMaxSec * 1000,
     limiter: createLoginLimiter({
