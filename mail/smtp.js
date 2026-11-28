@@ -95,7 +95,7 @@ export async function submissionSession(raw, ip, ctx) {
       try {
         secure = await upgradeToTls(raw, ctx);
       } catch (e) {
-        ctx.log({ scope: "mail", proto: "submission", ip, result: "fail", reason: "tls_client_error", error: String(e?.message || e).slice(0, 160) });
+        ctx.logTlsError("submission", ip, e);
         return;
       }
       // Nothing learned in clear text survives: the client has to EHLO again.

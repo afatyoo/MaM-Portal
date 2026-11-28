@@ -204,6 +204,55 @@ export function decodeB64(s) {
   return Buffer.from(t, "base64").toString("utf8");
 }
 
+/**
+ * Log of failed TLS handshakes. Anyone who can reach a mail port can cause these without
+ * logging in, so the log must neither grow without bound nor push real login history out
+ * of the rotated file: each address gets a few lines per window, the whole proxy gets a
+ * fixed budget, and what was dropped is reported once as a count.
+ */
+export class HandshakeLog {
+  constructor({ write, perIp = 5, global = 100, windowMs = 60_000, maxKeys = 20_000 }) {
+    this.write = write;
+    this.perIp = perIp;
+    this.global = global;
+    this.windowMs = windowMs;
+    this.maxKeys = maxKeys;
+    this.counts = new Map();
+    this.total = 0;
+    this.suppressed = 0;
+    this.start = 0;
+  }
+
+  get size() { return this.counts.size; }
+
+  /** Report what was dropped and start a new window once the current one is over. */
+  flush(now = Date.now()) {
+    if (this.start && now - this.start < this.windowMs) return;
+    if (this.suppressed > 0) {
+      this.write({ timestamp: new Date(now).toISOString(), scope: "mail", result: "fail", reason: "tls_client_error_suppressed", count: this.suppressed });
+    }
+    this.counts.clear();
+    this.total = 0;
+    this.suppressed = 0;
+    this.start = now;
+  }
+
+  /** Returns true when the entry was written, false when it was dropped. */
+  record(proto, ip, error, now = Date.now()) {
+    this.flush(now);
+    const key = String(ip || "");
+    const n = this.counts.get(key) || 0;
+    if (this.total >= this.global || n >= this.perIp || (n === 0 && this.counts.size >= this.maxKeys)) {
+      this.suppressed++;
+      return false;
+    }
+    this.counts.set(key, n + 1);
+    this.total++;
+    this.write({ timestamp: new Date(now).toISOString(), scope: "mail", proto, ip: key, result: "fail", reason: "tls_client_error", error: String(error?.message || error).slice(0, 160) });
+    return true;
+  }
+}
+
 const randomDelay = () => new Promise((r) => setTimeout(r, 1000 + Math.floor(Math.random() * 2000)));
 
 /**
@@ -232,6 +281,9 @@ export function makeContext(deps) {
     }),
     delay: deps.delay || randomDelay,
   };
+  const tlsLog = new HandshakeLog({ write: (e) => { if (typeof deps.log === "function") deps.log(e); } });
+  ctx.logTlsError = (proto, ip, err) => tlsLog.record(proto, ip, err);
+  ctx.flushTlsLog = () => tlsLog.flush();
   if (m.routeCacheEnabled) {
     ctx.cache = deps.cache || new RouteCache({
       file: deps.cacheFile !== undefined ? deps.cacheFile : resolvePath(deps.baseDir || ".", m.routeCacheFile),
