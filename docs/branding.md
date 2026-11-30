@@ -12,12 +12,16 @@ panel itself keeps its own look.
 | Text logo | up to 4 characters, shown when there is no logo image |
 | Footer text | bottom right of the card, may be empty |
 | Button colours | two `#rrggbb` colours for the gradient |
+| Card position | left, center (default) or right. On narrow screens the card is always centered |
+| Page background colour | `#rrggbb`; empty keeps the animated default background |
+| Link under the form | optional text plus an `http(s)` address or a path such as `/help` |
 | Default theme | dark or light; a visitor's own choice is remembered in their browser |
 | Logo | PNG, JPG, WEBP or GIF, up to 256 KB |
 | Favicon | PNG or ICO, up to 64 KB |
-| Background image | PNG, JPG or WEBP, up to 1 MB, shown under an overlay so the card stays readable |
+| Background image | PNG, JPG or WEBP, up to 1 MB, covering the page behind the card |
+| Background image overlay | 0 to 80 percent of the page colour laid over the image; lower shows it more clearly |
 
-Without any setting the page looks as it always did.
+Without any setting the page looks as it always did, with the card in the center.
 
 ## Where it is stored
 
@@ -36,7 +40,7 @@ those files) returns to the default look.
 - Only a logged in admin can change anything. Changes from another origin and non-JSON requests are rejected like the rest of the admin API.
 - SVG is refused because it can carry script and would be served from the portal's own origin. Every file must start with the real bytes of an allowed format, whatever its name.
 - Images are served from a fixed list of names (`/branding/logo`, `/branding/favicon`, `/branding/background`) with a `sandbox` content security policy and `nosniff`.
-- Texts are put on the page as text, never as HTML, and colours must match `#rrggbb` exactly.
+- Texts are put on the page as text, never as HTML, and colours must match `#rrggbb` exactly. The link accepts only `http(s)` addresses and local paths, never `javascript:` or `data:`.
 
 ## API
 
