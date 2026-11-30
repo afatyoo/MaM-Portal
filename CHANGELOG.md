@@ -6,6 +6,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- Branding: choose the login card position (left, center or right), a page background colour, how strongly the background image is dimmed, and an optional link under the form.
+
 ## [v1.4.0] — 2026-11-28
 
 ### Added

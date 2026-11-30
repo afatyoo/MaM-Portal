@@ -108,6 +108,11 @@ export interface BrandingSettings {
   primaryFrom: string;
   primaryTo: string;
   defaultTheme: 'dark' | 'light';
+  layout: 'left' | 'center' | 'right';
+  backgroundColor: string;
+  backgroundOverlay: number;
+  linkText: string;
+  linkUrl: string;
 }
 
 export interface BrandingState {

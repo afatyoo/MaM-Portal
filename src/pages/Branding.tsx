@@ -9,6 +9,7 @@ import {
   Popconfirm,
   Radio,
   Row,
+  Slider,
   Space,
   Spin,
   Typography,
@@ -23,7 +24,7 @@ const { Title, Text } = Typography;
 const ASSETS: { kind: BrandingAssetKind; label: string; hint: string }[] = [
   { kind: 'logo', label: 'Logo', hint: 'Shown above the heading instead of the text logo.' },
   { kind: 'favicon', label: 'Favicon', hint: 'Browser tab icon.' },
-  { kind: 'background', label: 'Background image', hint: 'Behind the login card, under a dark or light overlay.' },
+  { kind: 'background', label: 'Background image', hint: 'Covers the whole page behind the login card.' },
 ];
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
@@ -78,7 +79,8 @@ const Branding: React.FC = () => {
 
   const set = <K extends keyof BrandingSettings>(key: K, value: BrandingSettings[K]) => setDraft({ ...draft, [key]: value });
   const dirty = JSON.stringify(draft) !== JSON.stringify(state.settings);
-  const colorsOk = HEX.test(draft.primaryFrom) && HEX.test(draft.primaryTo);
+  const colorsOk = HEX.test(draft.primaryFrom) && HEX.test(draft.primaryTo) && (draft.backgroundColor === '' || HEX.test(draft.backgroundColor));
+  const linkOk = !draft.linkUrl || /^(https?:\/\/\S+|\/(?!\/)\S*)$/i.test(draft.linkUrl);
 
   const save = async () => {
     setSaving(true);
@@ -149,6 +151,40 @@ const Branding: React.FC = () => {
         <Col xs={24} lg={14}>
           <Card title="Text and colours" style={{ marginBottom: 16 }}>
             <Form layout="vertical">
+              <Form.Item label="Card position" extra="On narrow screens the card is always centered.">
+                <Radio.Group value={draft.layout} onChange={(e) => set('layout', e.target.value)}>
+                  <Radio.Button value="left">Left</Radio.Button>
+                  <Radio.Button value="center">Center</Radio.Button>
+                  <Radio.Button value="right">Right</Radio.Button>
+                </Radio.Group>
+              </Form.Item>
+              <Row gutter={16}>
+                <Col span={12}>
+                  <Form.Item label="Page background colour" extra="Empty keeps the animated default.">
+                    <Space.Compact style={{ width: '100%' }}>
+                      <Input value={draft.backgroundColor} placeholder="#rrggbb" onChange={(e) => set('backgroundColor', e.target.value)} maxLength={7} status={draft.backgroundColor === '' || HEX.test(draft.backgroundColor) ? undefined : 'error'} style={{ fontFamily: 'monospace' }} />
+                      <Button onClick={() => set('backgroundColor', '')} disabled={draft.backgroundColor === ''}>Clear</Button>
+                    </Space.Compact>
+                  </Form.Item>
+                </Col>
+                <Col span={12}>
+                  <Form.Item label={`Background image overlay: ${draft.backgroundOverlay}%`} extra="Lower shows the image more clearly.">
+                    <Slider min={0} max={80} value={draft.backgroundOverlay} onChange={(v) => set('backgroundOverlay', v)} />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <Row gutter={16}>
+                <Col span={10}>
+                  <Form.Item label="Link text" extra="Under the form. Leave empty for no link.">
+                    <Input value={draft.linkText} maxLength={40} onChange={(e) => set('linkText', e.target.value)} />
+                  </Form.Item>
+                </Col>
+                <Col span={14}>
+                  <Form.Item label="Link address" extra="https://… or a path like /help" validateStatus={linkOk ? undefined : 'error'} help={linkOk ? undefined : 'Use an http(s) address or a path that starts with /'}>
+                    <Input value={draft.linkUrl} maxLength={300} onChange={(e) => set('linkUrl', e.target.value)} />
+                  </Form.Item>
+                </Col>
+              </Row>
               <Form.Item label="Browser tab title" extra="Up to 80 characters.">
                 <Input value={draft.title} maxLength={80} onChange={(e) => set('title', e.target.value)} />
               </Form.Item>
@@ -198,7 +234,7 @@ const Branding: React.FC = () => {
                 }}
               />
               <Space>
-                <Button type="primary" onClick={save} loading={saving} disabled={!dirty || !colorsOk}>Save</Button>
+                <Button type="primary" onClick={save} loading={saving} disabled={!dirty || !colorsOk || !linkOk}>Save</Button>
                 <Button onClick={() => setDraft(state.settings)} disabled={!dirty}>Discard changes</Button>
               </Space>
             </Form>

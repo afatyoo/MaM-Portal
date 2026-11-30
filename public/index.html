@@ -306,7 +306,8 @@
       content:'';
       position:fixed;
       inset:0;
-      background:var(--bg-overlay);
+      background:var(--bg-base);
+      opacity:var(--bg-overlay-opacity, .35);
       pointer-events:none;
     }
 
@@ -591,6 +592,17 @@
         transition-duration: .01ms !important;
       }
     }
+    /* Card position and page background */
+    body.pos-left .container{ margin-right:auto; margin-left:clamp(0px, 6vw, 96px); }
+    body.pos-right .container{ margin-left:auto; margin-right:clamp(0px, 6vw, 96px); }
+    @media (max-width: 760px){
+      body.pos-left .container, body.pos-right .container{ margin-left:auto; margin-right:auto; }
+    }
+    body.has-bg-color .bg-gradient,
+    body.has-bg-color .orb,
+    body.has-bg-color .grid-overlay{ display:none; }
+    .page-link{ display:none; margin-top:14px; font-size:13px; }
+    .page-link a{ color:var(--primary-from); text-decoration:underline; }
   </style>
 </head>
 <body data-theme="dark">
@@ -679,6 +691,8 @@
 
         <div id="message" class="message"></div>
 
+        <div class="page-link" id="pageLinkBox"><a id="pageLink" href="#" rel="noopener noreferrer"></a></div>
+
         <div class="footer">
           <div class="status-badge">
             <span id="statusDot" class="status-dot"></span>
@@ -688,6 +702,7 @@
         </div>
       </form>
     </div>
+
   </div>
 
   <!--BRANDING-->
@@ -703,6 +718,22 @@
       set('pageHeading', brand.heading);
       set('pageSubtitle', brand.subtitle);
       set('footerText', brand.footerText);
+      document.body.classList.toggle('pos-left', brand.layout === 'left');
+      document.body.classList.toggle('pos-right', brand.layout === 'right');
+      const LINK_OK = /^(https?:\/\/[^\s"'<>\\]+|\/(?!\/)[^\s"'<>\\]*)$/i;
+      if (brand.linkText && LINK_OK.test(brand.linkUrl || '')) {
+        const a = document.getElementById('pageLink');
+        a.textContent = brand.linkText;
+        a.href = brand.linkUrl;
+        document.getElementById('pageLinkBox').style.display = 'block';
+      }
+      if (HEX.test(brand.backgroundColor)) {
+        document.body.classList.add('has-bg-color');
+        document.documentElement.style.setProperty('--bg-base', brand.backgroundColor);
+      }
+      if (Number.isFinite(brand.backgroundOverlay)) {
+        document.documentElement.style.setProperty('--bg-overlay-opacity', String(Math.min(80, Math.max(0, brand.backgroundOverlay)) / 100));
+      }
       const root = document.documentElement.style;
       if (HEX.test(brand.primaryFrom)) root.setProperty('--primary-from', brand.primaryFrom);
       if (HEX.test(brand.primaryTo)) root.setProperty('--primary-to', brand.primaryTo);
