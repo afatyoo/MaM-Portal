@@ -298,3 +298,7 @@ tebakan urutan saat cache masih kosong).
 When a domain requires 2FA (Carbonio Auth `2fa_policy` 1 or 2), Carbonio refuses the account's main password for IMAP, POP3 and SMTP. Mail clients should use a Carbonio Auth app credential for the services `Smtp,Pop3,Imap` as their password. MaM passes it through unchanged.
 
 The web login handles 2FA itself: after the password, the login page asks for the one-time code. The backend's domain still needs a preauth key in `config.ini` as usual.
+
+## Zimbra with two-factor authentication
+
+Zimbra Network Edition accounts with 2FA get the same one-time code step on the web login. MaM sends the code to Zimbra together with the temporary token from the password check, and hands off only after Zimbra returns a full login. Mail clients use Zimbra application passcodes.

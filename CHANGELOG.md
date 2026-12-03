@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- Zimbra accounts with two-factor authentication could log in to webmail through MaM with the password alone. For those accounts Zimbra answers a correct password with a temporary token meant only for the code step, and MaM took that token as a successful login and handed off with preauth. MaM now treats `twoFactorAuthRequired` as a pending login, asks for the one-time code on the login page and verifies it with Zimbra before the handoff.
+
 ### Added
 
 - Web login for Carbonio Enterprise accounts that require two-factor authentication. When the backend answers `2FA required`, MaM checks the password through Carbonio Auth and the login page asks for the one-time code before handing off to webmail. Users with several authenticators pick one. A pending login lives 5 minutes, works only in the browser that started it and allows 5 wrong codes; wrong codes count in the login rate limiter (#37).

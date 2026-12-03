@@ -18,6 +18,7 @@ import { createLoginLimiter, ensureFirstAdmin } from "./lib/security.js";
 import { appendJsonl, tailJsonl } from "./lib/jsonl-log.js";
 import { csrfGuard, resolveSessionSecret } from "./lib/web-guard.js";
 import { needsTwoFactor, zxLogin, zxValidateOtp, isOtpCode, PendingOtpStore } from "./lib/carbonio-auth.js";
+import { parseAuthResponse, isFullLogin, zimbraVerifyCode } from "./lib/zimbra-2fa.js";
 import { BrandingStore, BrandingError, ASSET_KINDS, isKind, renderLoginPage, brandingPayload, DEFAULTS as BRANDING_DEFAULTS } from "./lib/branding.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -242,8 +243,12 @@ async function soapAuth({ server, soapPath, account, password, caFile, insecureT
     signal: AbortSignal.timeout(SOAP_TIMEOUT_MS)
   });
   const text = await res.text();
-  const ok = res.ok && /<authToken>[^<]+<\/authToken>/i.test(text);
-  return { ok, status: res.status, text };
+  // A Zimbra 2FA account gets a token for the right password too, but only a temporary
+  // one for the code step. It must never count as a login.
+  const parsed = parseAuthResponse(text);
+  const ok = res.ok && isFullLogin(text);
+  const twoFactorToken = res.ok && parsed.twoFactorRequired && parsed.token ? parsed.token : "";
+  return { ok, status: res.status, text, twoFactorToken };
 }
 
 const app = express();
@@ -405,6 +410,15 @@ app.post("/api/login", async (req,res)=>{
         continue;
       }
 
+      // Zimbra with 2FA: right password, but the token is only good for the code step.
+      if(auth.twoFactorToken){
+        const { id, nonce } = OTP_PENDING.create({ kind: "zimbra", email, domain, serverKey: s.key, tempToken: auth.twoFactorToken, otp: [] });
+        res.cookie(OTP_COOKIE, nonce, { httpOnly: true, sameSite: "strict", secure: req.secure, path: "/api/login/otp", maxAge: OTP_PENDING.ttlMs });
+        attempt.release();
+        appendJsonl(LOG_FILE, { ...base, email, domain, server_key: s.key, attempted, result: "otp_required", ms: Date.now() - started });
+        return res.json({ otpRequired: true, pendingId: id, otp: [] });
+      }
+
       // Carbonio Enterprise with 2FA: SOAP refuses with "2FA required". Check the password
       // through Carbonio Auth instead and ask the browser for the one-time code.
       if(!auth.ok && needsTwoFactor(auth.text)){
@@ -490,13 +504,15 @@ app.post("/api/login/otp", async (req, res) => {
   if(!s){ OTP_PENDING.delete(pendingId); return res.status(410).json({error:"Server tidak lagi tersedia. Silakan login lagi.", restart: true}); }
 
   const wanted = String(req.body?.otpId || "");
-  const otp = entry.otp.find(o => o.id === wanted) || entry.otp[0];
+  const otp = entry.otp.find(o => o.id === wanted) || entry.otp[0] || {};
 
   const attempt = webLimiter.begin(req.ip, email);
   if(!attempt){ logFail({ reason: "rate_limited" }); return tooMany(res); }
   entry.busy = true;
   try{
-    const r = await zxValidateOtp({ server:s.server, deviceId: entry.deviceId, cookie: entry.cookie, otpId: otp.id, code, dispatcher: makeDispatcher(s), timeoutMs: SOAP_TIMEOUT_MS });
+    const r = entry.kind === "zimbra"
+      ? { ...(await zimbraVerifyCode({ url: s.server + s.soapPath, account: email, tempToken: entry.tempToken, code, dispatcher: makeDispatcher(s), timeoutMs: SOAP_TIMEOUT_MS })), remaining: null }
+      : await zxValidateOtp({ server:s.server, deviceId: entry.deviceId, cookie: entry.cookie, otpId: otp.id, code, dispatcher: makeDispatcher(s), timeoutMs: SOAP_TIMEOUT_MS });
     if(r.ok){
       OTP_PENDING.delete(pendingId);
       res.clearCookie(OTP_COOKIE, { path: "/api/login/otp" });
@@ -808,6 +824,7 @@ app.post("/api/admin/zimbra-servers/:key/test", requireAdmin, async (req,res)=>{
         insecureTls: serverCfg.insecureTls,
       });
       if(r.ok) return res.json({ ok: true, details: { soap: "AUTH_OK", tls: tlsLabel, status: r.status } });
+      if(r.twoFactorToken) return res.json({ ok: true, details: { soap: "AUTH_OK_2FA_REQUIRED", tls: tlsLabel, status: r.status } });
       return res.json({ ok: false, error: "AuthRequest failed", details: { soap: "AUTH_FAIL", tls: tlsLabel, status: r.status } });
     }
 
