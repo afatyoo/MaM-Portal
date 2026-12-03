@@ -13,9 +13,9 @@ panel itself keeps its own look.
 | Footer text | bottom right of the card, may be empty |
 | Button colours | two `#rrggbb` colours for the gradient |
 | Card position | left, center (default) or right. On narrow screens the card is always centered |
-| Page background colour | `#rrggbb`; empty keeps the animated default background |
+| Page background colour | `#rrggbb`; empty keeps the default sky background |
 | Link under the form | optional text plus an `http(s)` address or a path such as `/help` |
-| Default theme | dark or light; a visitor's own choice is remembered in their browser |
+| Default theme | light (default) or dark; a visitor's own choice is remembered in their browser |
 | Logo | PNG, JPG, WEBP or GIF, up to 256 KB |
 | Favicon | PNG or ICO, up to 64 KB |
 | Background image | PNG, JPG or WEBP, up to 1 MB, covering the page behind the card |
