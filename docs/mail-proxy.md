@@ -292,3 +292,9 @@ ke Zimbra tetap belum bisa diuji. mailboxd-nya sendiri hanya hidup 60 menit sebe
 tebakan urutan saat cache masih kosong).
 - STARTTLS 143/110.
 - SNI per domain (gabungan dengan pendekatan Switchboard) jika perlu banyak nama.
+
+## Carbonio Enterprise with two-factor authentication
+
+When a domain requires 2FA (Carbonio Auth `2fa_policy` 1 or 2), Carbonio refuses the account's main password for IMAP, POP3 and SMTP. Mail clients should use a Carbonio Auth app credential for the services `Smtp,Pop3,Imap` as their password. MaM passes it through unchanged.
+
+The web login handles 2FA itself: after the password, the login page asks for the one-time code. The backend's domain still needs a preauth key in `config.ini` as usual.

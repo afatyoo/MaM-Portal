@@ -17,6 +17,7 @@ import { startMailProxy, mailStatus } from "./mail/index.js";
 import { createLoginLimiter, ensureFirstAdmin } from "./lib/security.js";
 import { appendJsonl, tailJsonl } from "./lib/jsonl-log.js";
 import { csrfGuard, resolveSessionSecret } from "./lib/web-guard.js";
+import { needsTwoFactor, zxLogin, zxValidateOtp, isOtpCode, PendingOtpStore } from "./lib/carbonio-auth.js";
 import { BrandingStore, BrandingError, ASSET_KINDS, isKind, renderLoginPage, brandingPayload, DEFAULTS as BRANDING_DEFAULTS } from "./lib/branding.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -281,6 +282,10 @@ setInterval(() => {
   }
 }, 30_000).unref?.();
 
+const OTP_COOKIE = "mam_otp";
+const OTP_PENDING = new PendingOtpStore({ ttlMs: Number(process.env.OTP_TTL_MS || 300_000) });
+setInterval(() => OTP_PENDING.sweep(), 30_000).unref?.();
+
 app.use(session({
   store: new FileStore({ path: path.join(DATA_DIR, "sessions") }),
   secret: resolveSessionSecret(cfg0.adminSessionSecret, DATA_DIR),
@@ -400,31 +405,35 @@ app.post("/api/login", async (req,res)=>{
         continue;
       }
 
+      // Carbonio Enterprise with 2FA: SOAP refuses with "2FA required". Check the password
+      // through Carbonio Auth instead and ask the browser for the one-time code.
+      if(!auth.ok && needsTwoFactor(auth.text)){
+        let zx;
+        try{
+          zx = await zxLogin({ server:s.server, account:email, password, dispatcher: makeDispatcher(s), timeoutMs: SOAP_TIMEOUT_MS });
+        }catch(err){
+          lastErr = String(err?.message || err || "").slice(0, 200);
+          logFail({ email, domain, server_key: s.key, reason: "otp_login_error", error: lastErr });
+          continue;
+        }
+        if(!zx.ok){ rejected = true; continue; }
+        if(!zx.otp.length || !zx.cookie){
+          // Password is right but the account has no code generator to ask for.
+          attempt.release();
+          logFail({ email, domain, server_key: s.key, attempted, reason: "otp_not_enrolled" });
+          return res.status(403).json({error:"Akun ini wajib 2FA tetapi belum punya OTP. Hubungi administrator."});
+        }
+        const { id, nonce } = OTP_PENDING.create({ email, domain, serverKey: s.key, deviceId: zx.deviceId, cookie: zx.cookie, otp: zx.otp });
+        res.cookie(OTP_COOKIE, nonce, { httpOnly: true, sameSite: "strict", secure: req.secure, path: "/api/login/otp", maxAge: OTP_PENDING.ttlMs });
+        attempt.release(); // neither a failure nor a full login yet
+        appendJsonl(LOG_FILE, { ...base, email, domain, server_key: s.key, attempted, result: "otp_required", ms: Date.now() - started });
+        return res.json({ otpRequired: true, pendingId: id, otp: zx.otp.length > 1 ? zx.otp : [] });
+      }
+
       if(!auth.ok) rejected = true;
       if(auth.ok){
         attempt.success();
-        const ts = Date.now().toString();
-        const expires = "0";
-        const by="name";
-        const preauth = computePreauth({account:email,by,expires,timestamp:ts}, s.preauthkey);
-
-        // Preauth tidak dikirim ke JavaScript frontend: disimpan sebagai handoff token (1x pakai).
-        // Saat dipakai, browser di-redirect ke backend dengan preauth di query string.
-        const actionUrl = `${s.server}${s.preauthPath}`;
-        const token = crypto.randomBytes(24).toString("hex");
-        // Only the browser that logged in may use the link.
-        const nonce = crypto.randomBytes(24).toString("hex");
-        res.cookie(HANDOFF_COOKIE, nonce, { httpOnly: true, sameSite: "lax", secure: req.secure, path: "/handoff", maxAge: HANDOFF_TTL_MS });
-
-        HANDOFF_STORE.set(token, {
-          nonce,
-          actionUrl,
-          fields: { account: email, by, expires, timestamp: ts, preauth },
-          expiresAt: Date.now() + HANDOFF_TTL_MS,
-        });
-
-        const handoffUrl = `/handoff/${token}`;
-
+        const handoffUrl = createHandoff(req, res, s, email);
         logOk({ email, domain, server_key: s.key, attempted });
         return res.json({ handoffUrl, server: s.key });
       }
@@ -441,6 +450,75 @@ app.post("/api/login", async (req,res)=>{
     return res.status(500).json({error:"Internal error"});
   } finally {
     attempt?.release();
+  }
+});
+
+// Preauth is never sent to the frontend JavaScript: it is kept behind a one-time handoff token.
+// When used, the browser is redirected to the backend with preauth in the query string.
+function createHandoff(req, res, s, email){
+  const ts = Date.now().toString();
+  const expires = "0";
+  const by = "name";
+  const preauth = computePreauth({account:email,by,expires,timestamp:ts}, s.preauthkey);
+  const token = crypto.randomBytes(24).toString("hex");
+  // Only the browser that logged in may use the link.
+  const nonce = crypto.randomBytes(24).toString("hex");
+  res.cookie(HANDOFF_COOKIE, nonce, { httpOnly: true, sameSite: "lax", secure: req.secure, path: "/handoff", maxAge: HANDOFF_TTL_MS });
+  HANDOFF_STORE.set(token, {
+    nonce,
+    actionUrl: `${s.server}${s.preauthPath}`,
+    fields: { account: email, by, expires, timestamp: ts, preauth },
+    expiresAt: Date.now() + HANDOFF_TTL_MS,
+  });
+  return `/handoff/${token}`;
+}
+
+// Second step of a Carbonio Enterprise 2FA login.
+app.post("/api/login/otp", async (req, res) => {
+  const started = Date.now();
+  const base = { timestamp: new Date().toISOString(), method: "otp", ip: req.ip, ua: req.headers["user-agent"] || "" };
+  const pendingId = String(req.body?.pendingId || "");
+  const code = String(req.body?.code ?? "").replace(/\s+/g, "");
+  const entry = OTP_PENDING.get(pendingId, req.cookies?.[OTP_COOKIE]);
+  if(!entry) return res.status(410).json({error:"Sesi verifikasi habis. Silakan login lagi.", restart: true});
+  if(!isOtpCode(code)) return res.status(400).json({error:"Masukkan kode OTP 6 digit."});
+  if(entry.busy) return res.status(409).json({error:"Kode sedang diperiksa."});
+
+  const { email, domain, serverKey } = entry;
+  const logFail = (p) => appendJsonl(LOG_FILE, { ...base, email, domain, server_key: serverKey, ...p, result: "fail", ms: Date.now() - started });
+  const s = loadConfig().servers.find(x => x.key === serverKey);
+  if(!s){ OTP_PENDING.delete(pendingId); return res.status(410).json({error:"Server tidak lagi tersedia. Silakan login lagi.", restart: true}); }
+
+  const wanted = String(req.body?.otpId || "");
+  const otp = entry.otp.find(o => o.id === wanted) || entry.otp[0];
+
+  const attempt = webLimiter.begin(req.ip, email);
+  if(!attempt){ logFail({ reason: "rate_limited" }); return tooMany(res); }
+  entry.busy = true;
+  try{
+    const r = await zxValidateOtp({ server:s.server, deviceId: entry.deviceId, cookie: entry.cookie, otpId: otp.id, code, dispatcher: makeDispatcher(s), timeoutMs: SOAP_TIMEOUT_MS });
+    if(r.ok){
+      OTP_PENDING.delete(pendingId);
+      res.clearCookie(OTP_COOKIE, { path: "/api/login/otp" });
+      attempt.success();
+      const handoffUrl = createHandoff(req, res, s, email);
+      appendJsonl(LOG_FILE, { ...base, email, domain, server_key: serverKey, result: "ok", ms: Date.now() - started });
+      return res.json({ handoffUrl, server: s.key });
+    }
+    attempt.fail();
+    let left = OTP_PENDING.miss(pendingId);
+    if(r.remaining !== null) left = Math.min(left, r.remaining);
+    if(left <= 0) OTP_PENDING.delete(pendingId);
+    logFail({ reason: "otp_invalid", status: r.status });
+    return res.status(401).json(left > 0
+      ? {error:`Kode OTP salah. Sisa percobaan: ${left}.`, remaining: left}
+      : {error:"Kode OTP salah terlalu banyak. Silakan login lagi.", restart: true});
+  }catch(err){
+    logFail({ reason: "otp_error", error: String(err?.message || err || "").slice(0, 200) });
+    return res.status(502).json({error:"Server email tidak bisa dihubungi. Coba lagi."});
+  }finally{
+    entry.busy = false;
+    attempt.release();
   }
 });
 
