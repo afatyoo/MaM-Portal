@@ -6,6 +6,14 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- Web login for Carbonio Enterprise accounts that require two-factor authentication. When the backend answers `2FA required`, MaM checks the password through Carbonio Auth and the login page asks for the one-time code before handing off to webmail. Users with several authenticators pick one. A pending login lives 5 minutes, works only in the browser that started it and allows 5 wrong codes; wrong codes count in the login rate limiter (#37).
+
+---
+
 ## [v1.6.0] — 2026-12-03
 
 ### Changed

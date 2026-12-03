@@ -282,6 +282,13 @@
     @media (prefers-reduced-motion:reduce){
       *{ animation-duration:.01ms !important; transition-duration:.01ms !important; }
     }
+
+    .otp-step{display:flex;flex-direction:column;gap:inherit}
+    .otp-step[hidden],.field[hidden]{display:none}
+    .otp-hint{margin:0 0 4px;font-size:14px;color:var(--text-muted,#5b6475);text-align:center}
+    #otpCode{letter-spacing:.35em;font-variant-numeric:tabular-nums}
+    #otpPick{width:100%;padding:14px 16px;border-radius:14px;border:1px solid transparent;background:var(--input-bg,#eef2f6);color:inherit;font:inherit}
+    .otp-back{background:none;border:0;color:var(--text-muted,#5b6475);font:inherit;font-size:13px;cursor:pointer;text-decoration:underline;align-self:center;padding:4px}
   </style>
 </head>
 <body data-theme="light">
@@ -327,6 +334,24 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
           </div>
+        </div>
+
+        <div class="otp-step" id="otpStep" hidden>
+          <p class="otp-hint" id="otpHint">Enter the code from your authenticator app.</p>
+          <div class="field" id="otpPickField" hidden>
+            <label class="sr-only" for="otpPick">Authenticator</label>
+            <div class="input-wrapper">
+              <select id="otpPick"></select>
+            </div>
+          </div>
+          <div class="field">
+            <label class="sr-only" for="otpCode">One-time code</label>
+            <div class="input-wrapper">
+              <input id="otpCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" placeholder="6-digit code" />
+              <svg class="input-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 4 5v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V5l-8-3Zm-1.2 14.2-3.5-3.5 1.4-1.4 2.1 2.1 4.6-4.6 1.4 1.4-6 6Z"/></svg>
+            </div>
+          </div>
+          <button class="otp-back" id="otpBack" type="button">Use another account</button>
         </div>
 
         <button id="submitBtn" class="btn" type="submit"><span id="btnText">Sign In</span></button>
@@ -470,11 +495,87 @@
       message.style.display = 'none';
     }
 
+    // Second step for Carbonio Enterprise accounts with 2FA.
+    const otpStep = document.getElementById('otpStep');
+    const otpCode = document.getElementById('otpCode');
+    const otpPick = document.getElementById('otpPick');
+    const otpPickField = document.getElementById('otpPickField');
+    const credFields = [document.getElementById('username'), document.getElementById('password')].map(el => el.closest('.field'));
+    let pendingId = null;
+
+    function enterOtpStep(data) {
+      pendingId = data.pendingId;
+      credFields.forEach(f => { f.hidden = true; });
+      otpPick.replaceChildren();
+      (data.otp || []).forEach(o => {
+        const opt = document.createElement('option');
+        opt.value = o.id;
+        opt.textContent = o.label || o.id;
+        otpPick.appendChild(opt);
+      });
+      otpPickField.hidden = !(data.otp && data.otp.length > 1);
+      otpStep.hidden = false;
+      otpCode.value = '';
+      btnText.textContent = 'Verify';
+      otpCode.focus();
+    }
+    function leaveOtpStep() {
+      pendingId = null;
+      otpStep.hidden = true;
+      credFields.forEach(f => { f.hidden = false; });
+      document.getElementById('password').value = '';
+      btnText.textContent = 'Sign In';
+    }
+    document.getElementById('otpBack').addEventListener('click', () => { hideMessage(); hideBubble(); leaveOtpStep(); document.getElementById('password').focus(); });
+
+    function redirectTo(url) {
+      showMessage('success', 'Login successful! Redirecting...', `
+        <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+        <polyline points="22 4 12 14.01 9 11.01"/>
+      `);
+      setTimeout(() => { window.location.replace(url); }, 1000);
+    }
+    function showError(text) {
+      showMessage('error', text || 'Login failed. Please try again.', `
+        <circle cx="12" cy="12" r="10"/>
+        <path d="M15 9l-6 6m0-6l6 6"/>
+      `);
+    }
+    async function postJson(url, body) {
+      const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await response.json().catch(() => ({}));
+      return { response, data };
+    }
+
     // Form submission
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       hideMessage();
-      
+
+      if (pendingId) {
+        const code = otpCode.value.replace(/\s+/g, '');
+        if (!/^\d{6,8}$/.test(code)) {
+          otpCode.setAttribute('aria-invalid', 'true');
+          showBubble(otpCode, 'Please enter the 6-digit code.');
+          return;
+        }
+        submitBtn.disabled = true;
+        btnText.innerHTML = 'Verifying<span class="btn-loader"></span>';
+        let keepDisabled = false;
+        try {
+          const { response, data } = await postJson('/api/login/otp', { pendingId, code, otpId: otpPick.value || undefined });
+          if (response.ok && data.handoffUrl) { keepDisabled = true; redirectTo(data.handoffUrl); return; }
+          if (data.restart) leaveOtpStep();
+          else { otpCode.value = ''; otpCode.focus(); }
+          showError(data.error || `HTTP ${response.status}`);
+        } catch (error) {
+          showError(error.message);
+        } finally {
+          if (!keepDisabled) { submitBtn.disabled = false; btnText.textContent = pendingId ? 'Verify' : 'Sign In'; }
+        }
+        return;
+      }
+
       const userEl = document.getElementById('username');
       const passEl = document.getElementById('password');
       const username = userEl.value.trim();
@@ -489,40 +590,19 @@
         return;
       }
 
-      // Disable button and show loading
       submitBtn.disabled = true;
       btnText.innerHTML = 'Processing<span class="btn-loader"></span>';
-
+      let keepDisabled = false;
       try {
-        const response = await fetch('/api/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password })
-        });
-
-        const data = await response.json().catch(() => ({}));
-        
-        if (!response.ok) {
-          throw new Error(data.error || `HTTP ${response.status}`);
-        }
-
-        showMessage('success', 'Login successful! Redirecting...', `
-          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
-          <polyline points="22 4 12 14.01 9 11.01"/>
-        `);
-
-        setTimeout(() => {
-            window.location.replace(data.handoffUrl);
-        }, 1000);
-
+        const { response, data } = await postJson('/api/login', { username, password });
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        if (data.otpRequired) { enterOtpStep(data); return; }
+        keepDisabled = true;
+        redirectTo(data.handoffUrl);
       } catch (error) {
-        showMessage('error', error.message || 'Login failed. Please try again.', `
-          <circle cx="12" cy="12" r="10"/>
-          <path d="M15 9l-6 6m0-6l6 6"/>
-        `);
+        showError(error.message);
       } finally {
-        submitBtn.disabled = false;
-        btnText.textContent = 'Sign In';
+        if (!keepDisabled) { submitBtn.disabled = false; btnText.textContent = pendingId ? 'Verify' : 'Sign In'; }
       }
     });
 
