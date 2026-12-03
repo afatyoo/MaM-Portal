@@ -6,6 +6,14 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- New default look for the web login page: a light sky background, a centered card with a sign-in icon, filled inputs with icons, a show-password button and a dark sign-in button. The default theme is now light and the default texts are "Sign in to webmail" and "Use your email address and password to continue."
+- The API status badge is gone from the login page.
+- An empty email or password is pointed out in a small bubble under the field instead of the browser's own message.
+
 ## [v1.5.0] — 2026-11-30
 
 ### Added
