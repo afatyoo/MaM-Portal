@@ -6,6 +6,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- The web login's one-time code step also accepts backup codes: Zimbra NE scratch codes and Carbonio static codes. MaM rewrites what the user typed into the exact form each backend compares (Zimbra: upper case; Carbonio: lower case `xxxx-xxxx-xxxx-xxxx`), so case, spaces and dashes don't matter. Wrong backup codes count in the same per-login limit and rate limiter as wrong one-time codes. (#42)
+
 ## [v1.7.0] — 2026-12-03
 
 ### Security

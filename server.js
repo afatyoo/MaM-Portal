@@ -17,7 +17,7 @@ import { startMailProxy, mailStatus } from "./mail/index.js";
 import { createLoginLimiter, ensureFirstAdmin } from "./lib/security.js";
 import { appendJsonl, tailJsonl } from "./lib/jsonl-log.js";
 import { csrfGuard, resolveSessionSecret } from "./lib/web-guard.js";
-import { needsTwoFactor, zxLogin, zxValidateOtp, isOtpCode, PendingOtpStore } from "./lib/carbonio-auth.js";
+import { needsTwoFactor, zxLogin, zxValidateOtp, normalizeOtpInput, PendingOtpStore } from "./lib/carbonio-auth.js";
 import { parseAuthResponse, isFullLogin, zimbraVerifyCode } from "./lib/zimbra-2fa.js";
 import { BrandingStore, BrandingError, ASSET_KINDS, isKind, renderLoginPage, brandingPayload, DEFAULTS as BRANDING_DEFAULTS } from "./lib/branding.js";
 
@@ -487,15 +487,16 @@ function createHandoff(req, res, s, email){
   return `/handoff/${token}`;
 }
 
-// Second step of a Carbonio Enterprise 2FA login.
+// Second step of a two-factor login (Zimbra NE or Carbonio): a one-time or backup code.
 app.post("/api/login/otp", async (req, res) => {
   const started = Date.now();
   const base = { timestamp: new Date().toISOString(), method: "otp", ip: req.ip, ua: req.headers["user-agent"] || "" };
   const pendingId = String(req.body?.pendingId || "");
-  const code = String(req.body?.code ?? "").replace(/\s+/g, "");
   const entry = OTP_PENDING.get(pendingId, req.cookies?.[OTP_COOKIE]);
   if(!entry) return res.status(410).json({error:"Sesi verifikasi habis. Silakan login lagi.", restart: true});
-  if(!isOtpCode(code)) return res.status(400).json({error:"Masukkan kode OTP 6 digit."});
+  // A one-time code or a backup code, rewritten into the exact form the backend compares.
+  const code = normalizeOtpInput(String(req.body?.code ?? ""), entry.kind);
+  if(!code) return res.status(400).json({error:"Masukkan kode OTP 6 digit atau kode cadangan."});
   if(entry.busy) return res.status(409).json({error:"Kode sedang diperiksa."});
 
   const { email, domain, serverKey } = entry;
