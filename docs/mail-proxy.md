@@ -302,3 +302,12 @@ The web login handles 2FA itself: after the password, the login page asks for th
 ## Zimbra with two-factor authentication
 
 Zimbra Network Edition accounts with 2FA get the same one-time code step on the web login. MaM sends the code to Zimbra together with the temporary token from the password check, and hands off only after Zimbra returns a full login. Mail clients use Zimbra application passcodes.
+
+## Backup codes
+
+The one-time code field also takes a backup code, for users without their authenticator:
+
+- **Zimbra NE**: a scratch code (letters and digits, length from `zimbraTwoFactorScratchCodeLength`). Zimbra accepts each one once.
+- **Carbonio**: a static code created with `carbonio auth totp generate <account> static_code <n>`, written as `xxxx-xxxx-xxxx-xxxx`. A static code belongs to one authenticator, so a user with several authenticators picks the one the codes came with. Carbonio accepts each one once.
+
+Both backends compare backup codes case-sensitively. MaM drops spaces and dashes and rewrites the code into the form the backend expects, so users can type it in any case.
