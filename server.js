@@ -19,6 +19,7 @@ import { appendJsonl, tailJsonl } from "./lib/jsonl-log.js";
 import { csrfGuard, resolveSessionSecret } from "./lib/web-guard.js";
 import { needsTwoFactor, zxLogin, zxValidateOtp, isOtpCode, PendingOtpStore } from "./lib/carbonio-auth.js";
 import { parseAuthResponse, isFullLogin, zimbraVerifyCode } from "./lib/zimbra-2fa.js";
+import { parseHosts, findHost, domainAllowed, loadHostContexts, makeSniCallback, certInfo, PROFILE_RE } from "./lib/hosts.js";
 import { BrandingStore, BrandingError, ASSET_KINDS, isKind, renderLoginPage, brandingPayload, DEFAULTS as BRANDING_DEFAULTS } from "./lib/branding.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -129,8 +130,9 @@ function loadConfig() {
     .filter(s => s.server && s.preauthkey && s.domains.length > 0);
 
   const mail = parseMailSection(cfg);
+  const hosts = parseHosts(cfg);
 
-  return { bindHost, trustProxy, loginLimits, defaultDomain, servers, httpsEnabled, httpPort, httpsPort, tlsKeyFile, tlsCertFile, adminSessionSecret, adminBasePath, mail };
+  return { hosts, bindHost, trustProxy, loginLimits, defaultDomain, servers, httpsEnabled, httpPort, httpsPort, tlsKeyFile, tlsCertFile, adminSessionSecret, adminBasePath, mail };
 }
 
 function parseDomains(domainsStr) {
@@ -300,13 +302,25 @@ app.use(session({
 }));
 
 const branding = new BrandingStore(DATA_DIR);
+// Per-host branding profiles live in data/branding-profiles/<name>/, next to the default one.
+const brandingProfiles = new Map();
+function brandingStore(profile) {
+  if (!profile) return branding;
+  if (!PROFILE_RE.test(profile)) return null;
+  if (!brandingProfiles.has(profile)) brandingProfiles.set(profile, new BrandingStore(path.join(DATA_DIR, "branding-profiles", profile)));
+  return brandingProfiles.get(profile);
+}
+/** The host section for this request's Host header, or null. */
+const requestHost = (req) => findHost(loadConfig().hosts, req.hostname);
+/** Branding for the hostname the visitor used; the default when the host has no profile. */
+const brandingFor = (req) => brandingStore(requestHost(req)?.branding || "") || branding;
 
 // The login page is rendered with the white-label settings so the first paint already has them.
 app.get(["/", "/index.html"], (req, res, next) => {
   try {
     const html = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8");
     res.set("Cache-Control", "no-cache");
-    res.type("html").send(renderLoginPage(html, branding));
+    res.type("html").send(renderLoginPage(html, brandingFor(req)));
   } catch (e) {
     next(e);
   }
@@ -315,7 +329,7 @@ app.get(["/", "/index.html"], (req, res, next) => {
 // Uploaded images. The name comes from a fixed list, never from the request, and the
 // response cannot run script even if a file somehow were not an image.
 app.get("/branding/:kind", (req, res) => {
-  const a = isKind(req.params.kind) ? branding.asset(req.params.kind) : null;
+  const a = isKind(req.params.kind) ? brandingFor(req).asset(req.params.kind) : null;
   if (!a) return res.status(404).end();
   let data;
   try { data = fs.readFileSync(a.file); } catch { return res.status(404).end(); }
@@ -369,6 +383,13 @@ app.post("/api/login", async (req,res)=>{
     if(!domain){
       logFail({ email, domain: "", server_key: "", reason: "invalid_email" });
       return res.status(400).json({error:"format email tidak valid"});
+    }
+
+    // A hostname bound to some domains only serves those (see [MaMHost_*] allowed_domains).
+    const host = requestHost(req);
+    if(!domainAllowed(host, domain)){
+      logFail({ email, domain, server_key: "", reason: "host_domain_not_allowed", host: host.key });
+      return res.status(403).json({error:"Akun dengan domain ini tidak bisa login lewat alamat ini."});
     }
 
     const forcedKey = (req.body.server_key || "").trim();
@@ -836,49 +857,96 @@ app.post("/api/admin/zimbra-servers/:key/test", requireAdmin, async (req,res)=>{
   }
 });
 
-const brandingState = () => {
-  const p = brandingPayload(branding);
+// Admin branding endpoints take ?profile=<name> for a host's profile; empty means the default.
+function adminBrandingStore(req, res) {
+  const profile = String(req.query.profile || "").trim().toLowerCase();
+  const store = brandingStore(profile);
+  if (!store) { res.status(400).json({ error: "Nama profil branding tidak valid" }); return null; }
+  return { store, profile };
+}
+
+const brandingState = (store, profile = "") => {
+  const p = brandingPayload(store);
   const assets = {};
   for (const kind of Object.keys(ASSET_KINDS)) {
-    const a = branding.asset(kind);
-    assets[kind] = a ? { url: p[`${kind}Url`], size: a.size, type: a.ext } : null;
+    const a = store.asset(kind);
+    // A profile's images are only served on its own hostname, so the admin page previews
+    // them through an admin-only route.
+    const url = profile && a ? `/api/admin/branding/preview/${kind}?profile=${encodeURIComponent(profile)}&v=${a.version}` : p[`${kind}Url`];
+    assets[kind] = a ? { url, size: a.size, type: a.ext } : null;
   }
   const { logoUrl, faviconUrl, backgroundUrl, ...settings } = p;
-  return { settings, assets, defaults: BRANDING_DEFAULTS, limits: Object.fromEntries(Object.entries(ASSET_KINDS).map(([k, v]) => [k, { max_kb: Math.floor(v.maxBytes / 1024), types: v.types }])) };
+  return { profile, settings, assets, defaults: BRANDING_DEFAULTS, limits: Object.fromEntries(Object.entries(ASSET_KINDS).map(([k, v]) => [k, { max_kb: Math.floor(v.maxBytes / 1024), types: v.types }])) };
 };
+const brandLog = (profile) => (profile ? `[branding:${profile}]` : "[branding]");
 
-app.get("/api/admin/branding", requireAdmin, (req, res) => res.json(brandingState()));
+app.get("/api/admin/branding", requireAdmin, (req, res) => {
+  const b = adminBrandingStore(req, res); if (!b) return;
+  res.json(brandingState(b.store, b.profile));
+});
 
 app.put("/api/admin/branding", requireAdmin, (req, res) => {
-  branding.set(req.body);
-  console.log(`[branding] settings updated by ${currentAdmin(req)}`);
-  res.json(brandingState());
+  const b = adminBrandingStore(req, res); if (!b) return;
+  b.store.set(req.body);
+  console.log(`${brandLog(b.profile)} settings updated by ${currentAdmin(req)}`);
+  res.json(brandingState(b.store, b.profile));
 });
 
 app.post("/api/admin/branding/reset", requireAdmin, (req, res) => {
-  branding.reset();
-  console.log(`[branding] reset to defaults by ${currentAdmin(req)}`);
-  res.json(brandingState());
+  const b = adminBrandingStore(req, res); if (!b) return;
+  b.store.reset();
+  console.log(`${brandLog(b.profile)} reset to defaults by ${currentAdmin(req)}`);
+  res.json(brandingState(b.store, b.profile));
 });
 
 app.post("/api/admin/branding/assets/:kind", requireAdmin, express.json({ limit: "2mb" }), (req, res) => {
   if (!isKind(req.params.kind)) return res.status(404).json({ error: "Jenis gambar tidak dikenal" });
+  const b = adminBrandingStore(req, res); if (!b) return;
   const raw = String(req.body?.data || "").replace(/^data:[^,]*;base64,/, "");
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) return res.status(400).json({ error: "File tidak valid" });
   try {
-    branding.putAsset(req.params.kind, Buffer.from(raw, "base64"));
+    b.store.putAsset(req.params.kind, Buffer.from(raw, "base64"));
   } catch (e) {
     if (e instanceof BrandingError) return res.status(400).json({ error: e.message });
     throw e;
   }
-  console.log(`[branding] ${req.params.kind} replaced by ${currentAdmin(req)}`);
-  res.json(brandingState());
+  console.log(`${brandLog(b.profile)} ${req.params.kind} replaced by ${currentAdmin(req)}`);
+  res.json(brandingState(b.store, b.profile));
 });
 
 app.delete("/api/admin/branding/assets/:kind", requireAdmin, (req, res) => {
   if (!isKind(req.params.kind)) return res.status(404).json({ error: "Jenis gambar tidak dikenal" });
-  branding.removeAsset(req.params.kind);
-  res.json(brandingState());
+  const b = adminBrandingStore(req, res); if (!b) return;
+  b.store.removeAsset(req.params.kind);
+  res.json(brandingState(b.store, b.profile));
+});
+
+app.get("/api/admin/branding/preview/:kind", requireAdmin, (req, res) => {
+  const b = adminBrandingStore(req, res); if (!b) return;
+  const a = isKind(req.params.kind) ? b.store.asset(req.params.kind) : null;
+  if (!a) return res.status(404).end();
+  let data;
+  try { data = fs.readFileSync(a.file); } catch { return res.status(404).end(); }
+  res.set({ "Content-Type": a.mime, "Cache-Control": "private, max-age=60", "Content-Security-Policy": "default-src 'none'; sandbox" });
+  res.end(data);
+});
+
+// Hostnames from [MaMHost_*]: names, certificate expiry, branding profile, allowed domains.
+app.get("/api/admin/hosts", requireAdmin, (req, res) => {
+  const cfg = loadConfig();
+  const abs = (f) => path.resolve(__dirname, f);
+  res.json({
+    default: { tls_cert_file: cfg.tlsCertFile, cert: certInfo(abs(cfg.tlsCertFile)) },
+    hosts: cfg.hosts.map((h) => ({
+      key: h.key,
+      names: h.names,
+      tls_cert_file: h.tlsCertFile,
+      cert: h.tlsCertFile ? certInfo(abs(h.tlsCertFile)) : null,
+      branding: h.branding,
+      allowed_domains: h.allowedDomains,
+    })),
+    profiles: [...new Set(cfg.hosts.map((h) => h.branding).filter(Boolean))],
+  });
 });
 
 app.get("/api/admin/stats", requireAdmin, (req,res)=>{
@@ -949,7 +1017,8 @@ async function start(){
 
     const key = fs.readFileSync(cfg.tlsKeyFile);
     const cert = fs.readFileSync(cfg.tlsCertFile);
-    https.createServer({key, cert}, app).listen(cfg.httpsPort, host, ()=>console.log(`MaM Portal (HTTPS) running on https://localhost:${cfg.httpsPort}`));
+    const sni = makeSniCallback(cfg.hosts, loadHostContexts(cfg.hosts, { resolve: (p) => path.resolve(__dirname, p) }));
+    https.createServer({key, cert, SNICallback: sni}, app).listen(cfg.httpsPort, host, ()=>console.log(`MaM Portal (HTTPS) running on https://localhost:${cfg.httpsPort}`));
   } else {
     if (!["127.0.0.1", "::1", "localhost"].includes(cfg.bindHost)) {
       console.warn("⚠️  Web berjalan HTTP tanpa enkripsi dan bisa diakses dari jaringan: password lewat polos.");

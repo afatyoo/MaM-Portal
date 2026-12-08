@@ -100,7 +100,7 @@ export async function pop3Session(client, ip, ctx) {
     if (creds) {
       const pass = creds.pass;
       const res = await routeLogin({
-        ctx, proto: "pop3", ip, user: creds.user, password: pass,
+        ctx, proto: "pop3", ip, user: creds.user, password: pass, servername: client.servername,
         login: (sock, _s, email) => pop3BackendLogin(sock, email, pass, ip, ctx),
       });
       if (res) {

@@ -9,6 +9,7 @@ import {
   Popconfirm,
   Radio,
   Row,
+  Select,
   Slider,
   Space,
   Spin,
@@ -56,6 +57,14 @@ const Branding: React.FC = () => {
   const [draft, setDraft] = useState<BrandingSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string>('');
+  // '' = the default look; otherwise a [MaMHost_*] branding profile.
+  const [profile, setProfile] = useState('');
+  const [profiles, setProfiles] = useState<string[]>([]);
+  const q = profile ? `?profile=${encodeURIComponent(profile)}` : '';
+
+  useEffect(() => {
+    api.get<{ profiles: string[] }>('/api/admin/hosts').then((r) => setProfiles(r.data.profiles || [])).catch(() => setProfiles([]));
+  }, []);
 
   const apply = (s: BrandingState) => {
     setState(s);
@@ -64,12 +73,12 @@ const Branding: React.FC = () => {
 
   const load = useCallback(async () => {
     try {
-      const res = await api.get<BrandingState>('/api/admin/branding');
+      const res = await api.get<BrandingState>(`/api/admin/branding${q}`);
       apply(res.data);
     } catch (e) {
       message.error(e instanceof Error ? e.message : 'Failed to load');
     }
-  }, [message]);
+  }, [message, q]);
 
   useEffect(() => {
     load();
@@ -85,7 +94,7 @@ const Branding: React.FC = () => {
   const save = async () => {
     setSaving(true);
     try {
-      const res = await api.put<BrandingState>('/api/admin/branding', draft);
+      const res = await api.put<BrandingState>(`/api/admin/branding${q}`, draft);
       apply(res.data);
       message.success('Saved. Reload the login page to see it.');
     } catch (e) {
@@ -99,7 +108,7 @@ const Branding: React.FC = () => {
     setBusy(kind);
     try {
       const data = await readAsDataUrl(file);
-      const res = await api.post<BrandingState>(`/api/admin/branding/assets/${kind}`, { data });
+      const res = await api.post<BrandingState>(`/api/admin/branding/assets/${kind}${q}`, { data });
       // Keep unsaved text edits; only the images came back changed.
       setState(res.data);
       message.success('Image updated');
@@ -113,7 +122,7 @@ const Branding: React.FC = () => {
   const removeAsset = async (kind: BrandingAssetKind) => {
     setBusy(kind);
     try {
-      const res = await api.delete<BrandingState>(`/api/admin/branding/assets/${kind}`);
+      const res = await api.delete<BrandingState>(`/api/admin/branding/assets/${kind}${q}`);
       setState(res.data);
     } catch (e) {
       message.error(e instanceof Error ? e.message : 'Failed to remove');
@@ -124,7 +133,7 @@ const Branding: React.FC = () => {
 
   const reset = async () => {
     try {
-      const res = await api.post<BrandingState>('/api/admin/branding/reset');
+      const res = await api.post<BrandingState>(`/api/admin/branding/reset${q}`);
       apply(res.data);
       message.success('Back to the default look');
     } catch (e) {
@@ -140,7 +149,15 @@ const Branding: React.FC = () => {
           <Text type="secondary">Customize the web login page. The admin panel keeps its own look.</Text>
         </div>
         <Space>
-          <Button icon={<ExportOutlined />} href="/" target="_blank">Open login page</Button>
+          {profiles.length > 0 && (
+            <Select
+              value={profile}
+              onChange={(v) => { setState(null); setDraft(null); setProfile(v); }}
+              style={{ minWidth: 200 }}
+              options={[{ value: '', label: 'Default (all other hostnames)' }, ...profiles.map((p) => ({ value: p, label: `Profile: ${p}` }))]}
+            />
+          )}
+          {!profile && <Button icon={<ExportOutlined />} href="/" target="_blank">Open login page</Button>}
           <Popconfirm title="Reset the login page to the default look?" description="Texts, colours and all images are removed." okText="Reset" okButtonProps={{ danger: true }} onConfirm={reset}>
             <Button icon={<UndoOutlined />} danger>Reset</Button>
           </Popconfirm>

@@ -6,6 +6,19 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Several hostnames on one MaM** (#43). Each `[MaMHost_*]` section in `config.ini` lists hostnames (wildcards like `*.a.com` are allowed) and can add:
+  - its own TLS certificate, picked by SNI on the web listener and on the mail proxy (993, 995, 465, and 587 after STARTTLS);
+  - its own login-page branding profile;
+  - an `allowed_domains` list, enforced on the web login and on mail logins.
+
+  Names without a section keep the default certificate and branding.
+- Admin > Hostnames lists each host's names, certificate expiry, branding profile and allowed domains. Admin > Branding has a profile picker.
+- `docs/hostnames.md`.
+
 ## [v1.7.0] — 2026-12-03
 
 ### Security

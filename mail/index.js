@@ -6,6 +6,7 @@ import { handleConnection, makeContext, resolvePath, cleanIp } from "./common.js
 import { imapSession } from "./imap.js";
 import { pop3Session } from "./pop3.js";
 import { smtpSession, submissionSession } from "./smtp.js";
+import { loadHostContexts, makeSniCallback } from "../lib/hosts.js";
 
 export const mailStatus = { enabled: false, listeners: [], startedAt: null };
 
@@ -35,6 +36,10 @@ export function startMailProxy(deps) {
     // connection limits below only start counting once TLS is up.
     handshakeTimeout: Math.max(1, m.handshakeTimeoutSec) * 1000,
   };
+  // [MaMHost_*] certificates, chosen by the name the client asks for (SNI).
+  const hostContexts = loadHostContexts(cfg.hosts, { resolve: (p) => resolvePath(deps.baseDir, p), minVersion: tlsOpts.minVersion });
+  if (hostContexts.size) tlsOpts.SNICallback = makeSniCallback(cfg.hosts, hostContexts);
+  ctx.sniCallback = tlsOpts.SNICallback;
 
   // Submission starts in clear text and upgrades with the same certificate.
   if (m.submissionPort) {

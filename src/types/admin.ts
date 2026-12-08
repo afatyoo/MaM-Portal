@@ -121,3 +121,26 @@ export interface BrandingState {
   defaults: BrandingSettings;
   limits: Record<BrandingAssetKind, { max_kb: number; types: string[] }>;
 }
+
+export interface CertInfo {
+  subject: string;
+  names: string[];
+  validTo: string;
+  daysLeft: number | null;
+  error: string;
+}
+
+export interface HostEntry {
+  key: string;
+  names: string[];
+  tls_cert_file: string;
+  cert: CertInfo | null;
+  branding: string;
+  allowed_domains: string[];
+}
+
+export interface HostsState {
+  default: { tls_cert_file: string; cert: CertInfo | null };
+  hosts: HostEntry[];
+  profiles: string[];
+}

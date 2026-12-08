@@ -104,7 +104,7 @@ export async function imapSession(client, ip, ctx) {
 
   const tryLogin = async (tag, user, pass) => {
     const res = await routeLogin({
-      ctx, proto: "imap", ip, user, password: pass,
+      ctx, proto: "imap", ip, user, password: pass, servername: client.servername,
       login: (sock, _s, email) => imapBackendLogin(sock, email, pass, ip, ctx),
     });
     if (!res) {

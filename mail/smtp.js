@@ -51,7 +51,7 @@ export async function smtpBackendLogin(sock, email, pass, ip, ctx) {
 /** Wrap an accepted plain socket in TLS and carry the pre-login limits over to it. */
 function upgradeToTls(raw, ctx) {
   return new Promise((resolve, reject) => {
-    const sock = new tls.TLSSocket(raw, { isServer: true, secureContext: ctx.secureContext });
+    const sock = new tls.TLSSocket(raw, { isServer: true, secureContext: ctx.secureContext, SNICallback: ctx.sniCallback });
     // From here the TLS socket owns the timeouts; the absolute deadline keeps running.
     raw.setTimeout(0);
     sock.preloginDeadline = raw.preloginDeadline;
@@ -188,7 +188,7 @@ export async function smtpSession(client, ip, ctx, { greet = true } = {}) {
     if (creds) {
       const pass = creds.pass;
       const res = await routeLogin({
-        ctx, proto: "smtp", ip, user: creds.user, password: pass,
+        ctx, proto: "smtp", ip, user: creds.user, password: pass, servername: client.servername,
         login: (sock, _s, email) => smtpBackendLogin(sock, email, pass, ip, ctx),
       });
       if (res) {

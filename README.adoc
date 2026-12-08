@@ -38,6 +38,7 @@ image::MaM-Portal.png[]
 * Manage admin users
 * Mail proxy status and routing cache page
 * *Branding* page: logo, favicon, background, texts and colours of the login page (`docs/branding.md`)
+* *Several hostnames*: per-host TLS certificate (SNI), branding profile and allowed domains (`docs/hostnames.md`)
 * Passwords stored as *bcrypt hashes*
 * Session-based admin login
 
