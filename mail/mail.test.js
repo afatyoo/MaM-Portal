@@ -12,6 +12,7 @@ import {
 import { imapSession } from "./imap.js";
 import { pop3Session } from "./pop3.js";
 import { smtpSession, submissionSession } from "./smtp.js";
+import { parseHosts, loadHostContexts, makeSniCallback } from "../lib/hosts.js";
 
 const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
 
@@ -464,14 +465,14 @@ describe("SMTP submission with STARTTLS", () => {
   });
 
   /** Plain connect, EHLO, STARTTLS, handshake. Returns a line client over TLS. */
-  async function startTls(c) {
+  async function startTls(c, servername) {
     await c.until(/^220/);
     c.send("EHLO laptop");
     await c.until(/^250 /);
     c.send("STARTTLS");
     await c.until(/^220/);
     c.r.detach();
-    const s = tls.connect({ socket: c.s, rejectUnauthorized: false });
+    const s = tls.connect({ socket: c.s, rejectUnauthorized: false, ...(servername ? { servername } : {}) });
     await new Promise((res, rej) => { s.once("secureConnect", res); s.once("error", rej); });
     const r = new LineReader(s, { maxLine: 65536 });
     return {
@@ -496,6 +497,38 @@ describe("SMTP submission with STARTTLS", () => {
     expect(await c.line()).toMatch(/^530/);
     expect(seen.A).toEqual([]);
     c.close();
+  });
+
+  it("picks the host certificate by SNI and enforces its allowed domains", async () => {
+    const key = path.join(tmp, "h.key"), cert = path.join(tmp, "h.crt");
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+      "-subj", "/CN=mail.b.test", "-keyout", key, "-out", cert], { stdio: "ignore" });
+    const hosts = parseHosts({ MaMHost_b: { hostnames: "mail.b.test", tls_cert_file: cert, tls_key_file: key, allowed_domains: "b.com" } });
+    ctx.getConfig().hosts = hosts;
+    ctx.sniCallback = makeSniCallback(hosts, loadHostContexts(hosts));
+    try {
+      const login = async (servername) => {
+        const c = client(port);
+        const t = await startTls(c, servername);
+        const cn = t.s.getPeerCertificate().subject.CN;
+        t.send("EHLO laptop");
+        await t.until(/^250 /);
+        t.send("AUTH PLAIN " + b64("\0alice@a.com\0s3cret"));
+        const reply = await t.line();
+        c.close();
+        return { cn, reply };
+      };
+      const bound = await login("mail.b.test");
+      expect(bound.cn).toBe("mail.b.test");
+      expect(bound.reply).toMatch(/^535/);
+      expect(logs.at(-1)).toMatchObject({ result: "fail", reason: "host_domain_not_allowed", host: "MaMHost_b" });
+      const other = await login("mail.test");
+      expect(other.cn).toBe("mail.test");
+      expect(other.reply).toMatch(/^235/);
+    } finally {
+      ctx.getConfig().hosts = undefined;
+      ctx.sniCallback = undefined;
+    }
   });
 
   it("upgrades, requires a new EHLO, logs in and splices", async () => {

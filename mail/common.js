@@ -7,6 +7,8 @@ import path from "path";
 import { RouteCache } from "./route-cache.js";
 import { FailLimiter } from "../lib/fail-limiter.js";
 import { createLoginLimiter } from "../lib/security.js";
+import { findHost, domainAllowed } from "../lib/hosts.js";
+
 
 export { FailLimiter };
 
@@ -310,7 +312,7 @@ export function makeContext(deps) {
  * Pick backends for a user and try `login(sock, server, email)` on each in order.
  * Returns { sock, reader, server, reply } on success, or null.
  */
-export async function routeLogin({ ctx, proto, ip, user, password, login }) {
+export async function routeLogin({ ctx, proto, ip, user, password, login, servername }) {
   const started = Date.now();
   const cfg = ctx.getConfig();
   const email = String(ctx.normalizeEmail(user, cfg.defaultDomain) || "").toLowerCase();
@@ -329,6 +331,9 @@ export async function routeLogin({ ctx, proto, ip, user, password, login }) {
   attempt = ctx.limiter.begin(ip, email);
   if (!attempt) return reject("rate_limited", {}, false);
   if (!EMAIL_RE.test(email) || !password || /[\r\n\0]/.test(password)) return reject("invalid_credentials");
+  // A hostname bound to some domains (allowed_domains) only serves those.
+  const host = findHost(cfg.hosts, servername);
+  if (!domainAllowed(host, domain)) return reject("host_domain_not_allowed", { host: host.key });
 
   try {
     const candidates = ctx.findCandidates(cfg.servers, domain);
