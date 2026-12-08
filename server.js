@@ -19,7 +19,7 @@ import { appendJsonl, tailJsonl } from "./lib/jsonl-log.js";
 import { csrfGuard, resolveSessionSecret } from "./lib/web-guard.js";
 import { needsTwoFactor, zxLogin, zxValidateOtp, normalizeOtpInput, PendingOtpStore } from "./lib/carbonio-auth.js";
 import { parseAuthResponse, isFullLogin, zimbraVerifyCode } from "./lib/zimbra-2fa.js";
-import { parseHosts, findHost, domainAllowed, loadHostContexts, makeSniCallback, certInfo, PROFILE_RE } from "./lib/hosts.js";
+import { parseHosts, findHost, domainAllowed, hostRegistry, certInfo, PROFILE_RE, HOST_PREFIX, HOST_ID_RE, HostError, validateHostFields, checkCertKey } from "./lib/hosts.js";
 import { BrandingStore, BrandingError, ASSET_KINDS, isKind, renderLoginPage, brandingPayload, DEFAULTS as BRANDING_DEFAULTS } from "./lib/branding.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -257,10 +257,12 @@ const app = express();
 app.disable("x-powered-by");
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cookieParser());
-// Image uploads come as base64 in JSON and need a bigger limit than the rest of the API.
-// That route parses its own body, and only after the admin check.
+// Image uploads come as base64 in JSON, and host forms carry PEM certificates, so those
+// routes need a bigger limit than the rest of the API. They parse their own body, and
+// only after the admin check.
 const smallJson = express.json({ limit: "100kb" });
-app.use((req, res, next) => (req.path.startsWith("/api/admin/branding/assets/") ? next() : smallJson(req, res, next)));
+const ownBody = (p) => p.startsWith("/api/admin/branding/assets/") || /^\/api\/admin\/hosts(\/|$)/.test(p);
+app.use((req, res, next) => (ownBody(req.path) ? next() : smallJson(req, res, next)));
 app.use(express.urlencoded({ extended: true }));
 app.use("/api/admin", csrfGuard);
 
@@ -932,6 +934,108 @@ app.get("/api/admin/branding/preview/:kind", requireAdmin, (req, res) => {
   res.end(data);
 });
 
+// ---- Hostnames ([MaMHost_*]) ---------------------------------------------
+/** Reload the per-host certificates into the live TLS listeners. */
+function reloadHostCerts(cfg = loadConfig()) {
+  return hostRegistry.load(cfg.hosts, { resolve: (p) => path.resolve(__dirname, p) });
+}
+// Certificates uploaded from the admin page live next to config.ini.
+const hostCertDir = () => path.join(path.dirname(getConfigPath()), "certs", "hosts");
+function writeHostCert(id, pem) {
+  const dir = hostCertDir();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o750 });
+  const certFile = path.join(dir, `${id}.crt`), keyFile = path.join(dir, `${id}.key`);
+  fs.writeFileSync(`${certFile}.tmp`, pem.cert, { mode: 0o644 });
+  fs.writeFileSync(`${keyFile}.tmp`, pem.key, { mode: 0o600 });
+  fs.renameSync(`${certFile}.tmp`, certFile);
+  fs.renameSync(`${keyFile}.tmp`, keyFile);
+  return { certFile, keyFile };
+}
+/** Remove certificate files this page wrote; files set by hand elsewhere are left alone. */
+function removeOwnHostCert(section) {
+  for (const f of [section?.tls_cert_file, section?.tls_key_file]) {
+    if (f && path.dirname(path.resolve(__dirname, f)) === hostCertDir()) { try { fs.unlinkSync(path.resolve(__dirname, f)); } catch { /* already gone */ } }
+  }
+}
+const hostsJson = express.json({ limit: "300kb" });
+const hostOthers = (key) => loadConfig().hosts.filter((h) => h.key !== key);
+
+function saveHost(req, res, { key, id, creating }) {
+  const { cfgPath, obj } = readIniConfig();
+  if (creating && obj[key]) return res.status(400).json({ error: "Nama host sudah ada" });
+  if (!creating && !obj[key]) return res.status(404).json({ error: "Host tidak ditemukan" });
+  const body = req.body || {};
+  const fields = validateHostFields(body, hostOthers(key));
+  const prev = obj[key] || {};
+  const section = {
+    hostnames: fields.names.join(", "),
+    tls_cert_file: prev.tls_cert_file || "",
+    tls_key_file: prev.tls_key_file || "",
+    branding: fields.branding,
+    allowed_domains: fields.allowedDomains.join(", "),
+  };
+  const hasNewCert = String(body.cert_pem || "").trim() || String(body.key_pem || "").trim();
+  if (hasNewCert) {
+    const pem = checkCertKey(body.cert_pem, body.key_pem, fields.names);
+    const { certFile, keyFile } = writeHostCert(id, pem);
+    section.tls_cert_file = certFile;
+    section.tls_key_file = keyFile;
+  } else if (body.remove_cert) {
+    removeOwnHostCert(prev);
+    section.tls_cert_file = "";
+    section.tls_key_file = "";
+  } else if (section.tls_cert_file && !creating) {
+    // The names changed but the certificate stays: it must still cover them.
+    try {
+      const cert = fs.readFileSync(path.resolve(__dirname, section.tls_cert_file), "utf8");
+      const keyPem = fs.readFileSync(path.resolve(__dirname, section.tls_key_file), "utf8");
+      checkCertKey(cert, keyPem, fields.names);
+    } catch (e) {
+      if (e instanceof HostError) throw new HostError(`${e.message}. Upload sertifikat baru atau hapus sertifikatnya.`);
+      throw new HostError("Sertifikat yang tersimpan tidak bisa dibaca. Upload ulang.");
+    }
+  }
+  obj[key] = section;
+  writeIniConfig(cfgPath, obj);
+  const loaded = reloadHostCerts();
+  console.log(`[hosts] ${key} ${creating ? "added" : "updated"} by ${currentAdmin(req)} (${loaded} certificate(s) live)`);
+  res.json({ ok: true, key });
+}
+
+const hostRoute = (fn) => (req, res) => {
+  try { return fn(req, res); }
+  catch (e) {
+    if (e instanceof HostError) return res.status(400).json({ error: e.message });
+    console.error("[hosts]", e);
+    return res.status(500).json({ error: "Gagal menyimpan host" });
+  }
+};
+
+app.post("/api/admin/hosts", requireAdmin, hostsJson, hostRoute((req, res) => {
+  const id = String(req.body?.id || "").trim().toLowerCase();
+  if (!HOST_ID_RE.test(id)) throw new HostError("Nama host hanya boleh a-z, 0-9, _ dan - (maks 32)");
+  return saveHost(req, res, { key: `${HOST_PREFIX}${id}`, id, creating: true });
+}));
+
+app.put("/api/admin/hosts/:key", requireAdmin, hostsJson, hostRoute((req, res) => {
+  const key = String(req.params.key || "");
+  const id = key.startsWith(HOST_PREFIX) ? key.slice(HOST_PREFIX.length) : "";
+  if (!HOST_ID_RE.test(id)) return res.status(404).json({ error: "Host tidak ditemukan" });
+  return saveHost(req, res, { key, id, creating: false });
+}));
+
+app.delete("/api/admin/hosts/:key", requireAdmin, hostRoute((req, res) => {
+  const key = String(req.params.key || "");
+  const { cfgPath, obj } = readIniConfig();
+  if (!key.startsWith(HOST_PREFIX) || !obj[key]) return res.status(404).json({ error: "Host tidak ditemukan" });
+  removeOwnHostCert(obj[key]);
+  delete obj[key];
+  writeIniConfig(cfgPath, obj);
+  reloadHostCerts();
+  console.log(`[hosts] ${key} deleted by ${currentAdmin(req)}`);
+  res.json({ ok: true });
+}));
+
 // Hostnames from [MaMHost_*]: names, certificate expiry, branding profile, allowed domains.
 app.get("/api/admin/hosts", requireAdmin, (req, res) => {
   const cfg = loadConfig();
@@ -1006,6 +1110,7 @@ app.get(`${cfg0.adminBasePath}/*`, (req,res)=>{
 async function start(){
   await ensureDefaultAdminExists();
   const cfg = loadConfig();
+  reloadHostCerts(cfg);
   const host = cfg.bindHost || undefined;
   if(cfg.httpsEnabled){
     const redirectApp = express();
@@ -1018,8 +1123,7 @@ async function start(){
 
     const key = fs.readFileSync(cfg.tlsKeyFile);
     const cert = fs.readFileSync(cfg.tlsCertFile);
-    const sni = makeSniCallback(cfg.hosts, loadHostContexts(cfg.hosts, { resolve: (p) => path.resolve(__dirname, p) }));
-    https.createServer({key, cert, SNICallback: sni}, app).listen(cfg.httpsPort, host, ()=>console.log(`MaM Portal (HTTPS) running on https://localhost:${cfg.httpsPort}`));
+    https.createServer({key, cert, SNICallback: hostRegistry.sniCallback}, app).listen(cfg.httpsPort, host, ()=>console.log(`MaM Portal (HTTPS) running on https://localhost:${cfg.httpsPort}`));
   } else {
     if (!["127.0.0.1", "::1", "localhost"].includes(cfg.bindHost)) {
       console.warn("⚠️  Web berjalan HTTP tanpa enkripsi dan bisa diakses dari jaringan: password lewat polos.");
