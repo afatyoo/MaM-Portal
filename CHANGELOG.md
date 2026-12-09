@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **MaM logo.** A new logo shows on the login page (when no custom logo or logo text is set), in the admin sidebar, and as the favicon (`/logo.svg`, `/favicon.svg`).
 - **Several hostnames on one MaM** (#43). Each `[MaMHost_*]` section in `config.ini` lists hostnames (wildcards like `*.a.com` are allowed) and can add:
   - its own TLS certificate, picked by SNI on the web listener and on the mail proxy (993, 995, 465, and 587 after STARTTLS);
   - its own login-page branding profile;

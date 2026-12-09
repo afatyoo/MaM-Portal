@@ -105,13 +105,12 @@ const AdminLayout: React.FC = () => {
           justifyContent: 'center',
           borderBottom: '1px solid rgba(255,255,255,0.1)',
         }}>
-          <Text strong style={{ 
-            color: '#fff', 
-            fontSize: collapsed ? 14 : 18,
-            transition: 'all 0.2s',
-          }}>
-            {collapsed ? 'MM' : 'MaM Portal'}
-          </Text>
+          <img src="/logo.svg" alt="" width={28} height={28} style={{ borderRadius: 7 }} />
+          {!collapsed && (
+            <Text strong style={{ color: '#fff', fontSize: 18, marginLeft: 10 }}>
+              MaM Portal
+            </Text>
+          )}
         </div>
         <Menu
           theme="dark"
