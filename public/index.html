@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Webmail Login</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <style>
     :root{
       --sky-top:#8ec5ec;
@@ -295,7 +296,7 @@
   <div class="sky-rings" aria-hidden="true"></div>
   <div class="sky-clouds" aria-hidden="true"></div>
 
-  <div class="brand"><div class="logo" id="logo">MM</div></div>
+  <div class="brand"><div class="logo has-image" id="logo"><img src="/logo.svg" alt="" width="32" height="32" /></div></div>
 
   <div class="theme-toggle" id="themeToggle" role="group" aria-label="Theme">
     <button class="theme-btn active" type="button" data-theme="light" aria-label="Light">
@@ -405,7 +406,8 @@
         logo.textContent = '';
         logo.classList.add('has-image');
         logo.appendChild(img);
-      } else {
+      } else if (brand.logoText && brand.logoText !== 'MM') {
+        logo.classList.remove('has-image');
         logo.textContent = brand.logoText;
       }
       if (LOCAL_URL.test(brand.faviconUrl || '')) {
